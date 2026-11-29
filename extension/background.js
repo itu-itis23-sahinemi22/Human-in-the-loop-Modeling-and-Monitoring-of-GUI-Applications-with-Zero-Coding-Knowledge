@@ -369,7 +369,7 @@ async function handle(message, sender) {
     case 'ACTION': return addAction(state, sender.tab?.id, message.action, message).then(() => monitorFor(state, sender.tab?.id));
     case 'SCREEN': return onScreen(state, sender.tab?.id, message.screen, message.viewport, sender.tab?.url).then(() => monitorFor(state, sender.tab?.id));
     // panel -> background
-    case 'CREATE_NODE': return createNode(state, message.tabId, message.windowId);
+    case 'CREATE_NODE': return createNode(state, message.tabId, message.windowId, message.allowScrolled);
     case 'RESOLVE': return resolvePending(state, message.targetId);
     case 'CANCEL_PENDING': return cancelPending(state);
     case 'RESOLVE_TAB': return inTabQueue(() => resolveTab(state, message.follow));
@@ -915,8 +915,10 @@ function noteTabUrl(state, url) {
 //                 seçenek olarak gösterir, kullanıcı birini seçer ya da yeni node der
 //        hayır -> yeni node oluştur, SORU SORULMAZ (küme tek elementle bile farklıysa)
 //   5) Mevcut node'dan hedef node'a edge çiz
+// allowScrolled: ilk node kaydırılmış sayfada oluşturulsun mu (kullanıcı uyarıya "Yine de
+// oluştur" dedi). Bkz. aşağıda "Başlangıç node'u sayfanın en üstünde".
 
-async function createNode(state, tabId, windowId) {
+async function createNode(state, tabId, windowId, allowScrolled = false) {
   if (state.pending) throw new Error('Önce bekleyen "aynı node mu?" sorusunu cevaplayın.');
   // Kayda katılmamış bir sekme: "bu sekmede devam edilsin mi?" sorusu (yeniden) sorulur. Daha
   // önce "Hayır" denmiş olabilir; "Node oluştur"a basan kullanıcı fikrini değiştirmiştir.
@@ -940,6 +942,12 @@ async function createNode(state, tabId, windowId) {
   } catch {
     throw new Error('Bu sayfaya erişilemedi. Sayfayı yenileyip (F5) tekrar deneyin. (chrome:// sayfaları desteklenmez.)');
   }
+
+  // Başlangıç node'u sayfanın en üstünde: test (panelde "Başlangıç node'una dön", runner)
+  // başlangıç adresini açınca sayfa en üstte gelir. Başlangıç kaydırılmış ekranda alınırsa
+  // ekran tutmaz; kullanıcı kaydırmayı her testte elle yapmak zorunda kalır. Node oluşturulmaz,
+  // panel uyarır (panel.js > confirmScrolledStart); kullanıcı "Yine de oluştur" derse tekrar gelir.
+  if (state.nodes.length === 0 && !allowScrolled && (page.scroll?.x || page.scroll?.y)) return { scrolled: page.scroll };
 
   const capture = { ...page, urlKey: urlKey(page.url) };
   const matches = findSameStateNodes(state, capture, settings);

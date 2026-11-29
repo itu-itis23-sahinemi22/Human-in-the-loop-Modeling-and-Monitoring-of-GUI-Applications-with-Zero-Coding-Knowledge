@@ -1068,15 +1068,29 @@ async function send(message) {
   return response;
 }
 
-$('btn-node').onclick = async () => {
+$('btn-node').onclick = () => requestNode();
+
+// tab: node'un alınacağı sekme; verilmezse panelin bağlı olduğu penceredeki aktif sekme (=
+// kullanıcının gezdiği sayfa). allowScrolled: ilk node kaydırılmış sayfada da oluşsun.
+async function requestNode(tab = null, allowScrolled = false) {
   busy = true;
   renderStatus();
-  // Panelin bağlı olduğu penceredeki aktif sekme = kullanıcının gezdiği sayfa
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  await send({ type: 'CREATE_NODE', tabId: tab.id, windowId: tab.windowId });
+  tab ??= (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  const response = await send({ type: 'CREATE_NODE', tabId: tab.id, windowId: tab.windowId, allowScrolled });
   busy = false;
   renderStatus();
-};
+  if (response?.scrolled) confirmScrolledStart(tab, response.scrolled);
+}
+
+// İlk node (graph'ın başlangıcı) kaydırılmış bir sayfada oluşturulmak üzereydi; background
+// oluşturmadı (background.js > createNode). Kullanıcı uyarılır; isterse yine de oluşturur.
+function confirmScrolledStart(tab, { x, y }) {
+  const amount = [y && `${y} px aşağı`, x && `${Math.abs(x)} px yana`].filter(Boolean).join(', ');
+  confirmDialog(`Sayfa en üstte değil (${amount} kaydırılmış). Bu ekran graph'ın başlangıç node'u olacak. `
+    + 'Test başlarken sayfa en üstte açılır: her testin başında aşağı kaydırmayı elle yapmanız gerekir, '
+    + 'yapılmazsa başlangıç ekranı tutmaz ve test hata verebilir. Sayfayı en üste kaydırıp tekrar "Node oluştur"a basmanız önerilir.',
+  'Yine de oluştur', () => requestNode(tab, true));
+}
 
 // KISAYOL (manifest.json > commands, varsayılan Alt+N): "Node oluştur"a basar. Tuşu Chrome yakalar;
 // sayfa da panel de görmez, bu yüzden kayda girmez. Kullanıcı tuşu chrome://extensions/shortcuts'tan

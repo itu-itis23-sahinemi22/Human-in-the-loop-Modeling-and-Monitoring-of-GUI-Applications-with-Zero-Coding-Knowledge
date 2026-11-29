@@ -135,8 +135,8 @@ Parçalar `chrome.runtime.sendMessage` / `chrome.tabs.sendMessage` ile JSON mesa
 | `SAVE_SCENARIO` | panel → background | `{ scenario }` | Senaryoyu günceller (koşular, başlangıç, ad); `{ name }` döner. Senaryo silinmişse reddeder. |
 | `DELETE_SCENARIO` | panel → background | `{ id }` | Senaryoyu siler. |
 | `MONITOR` | background → content | `{ monitor, hover }` | Kayıt sekmesine ekranı aksiyonsuz da izleyip izlemeyeceğini ve fareyle üzerine gelmeyi kaydedip kaydetmeyeceğini bildirir: ayar değişince, kayıt bir sekmeye bağlanınca. Yeni yüklenen sayfa bunu ilk ACTION / SCREEN cevabından öğrenir. |
-| `GET_FINGERPRINT` | background → content | (boş) | Cevap olarak `{ url, title, elements, viewport }` döner. `elements`, ekrandaki elementlerin sayılı kümesidir: `[{ key, types, count }]`. `viewport`, kümenin alındığı görünen alandır: `{ width, height, devicePixelRatio }`. |
-| `CREATE_NODE` | panel → background | `{ tabId, windowId }` | "Node oluştur" akışını başlatır (aşağıda). |
+| `GET_FINGERPRINT` | background → content | (boş) | Cevap olarak `{ url, title, elements, viewport, scroll }` döner. `elements`, ekrandaki elementlerin sayılı kümesidir: `[{ key, types, count }]`. `viewport`, kümenin alındığı görünen alandır: `{ width, height, devicePixelRatio }`. `scroll`, sayfanın kaydırma konumudur (`{ x, y }`, state'e girmez; yalnızca ilk node'un kontrolü için). |
+| `CREATE_NODE` | panel → background | `{ tabId, windowId, allowScrolled? }` | "Node oluştur" akışını başlatır (aşağıda). İlk node kaydırılmış sayfada istenirse node oluşmaz, `{ scrolled: { x, y } }` döner; panel uyarır, kullanıcı "Yine de oluştur" derse `allowScrolled: true` ile tekrar gönderir. |
 | `RESOLVE` | panel → background | `{ targetId }` | Onay kartındaki cevap: seçilen aday node'un id'si ("Evet, bu node") ya da `null` ("yeni node"). Aday olmayan id yok sayılır. |
 | `REMOVE_ACTION` | panel → background | `{ edgeId, index }` | Edge'den bir aksiyonu siler. Tek aksiyon kaldıysa reddeder. İlk silmede orijinal liste `recordedActions`'a kopyalanır; silinen aksiyon geri al yığınına (`state.undo`) girer. |
 | `RECORD_NAVIGATE` | panel → background | `{ tabId, url }` | Panelin açacağı gezinmeyi ("Başlangıç node'una dön") kayıt sekmesindeyse `navigate` aksiyonu olarak ekler; gezinmeden önce gönderilir. Bkz. [Panelde oynatma](#panelde-oynatma) |
@@ -228,6 +228,7 @@ Durumların tamamı (`from` = şu anki node):
 | Durum | Sonuç |
 |---|---|
 | İlk node (`from` yok) | Sadece node oluşur, edge yok. Bu node `startNodeId` olur. |
+| İlk node, sayfa en üstte değil (kaydırılmış) | **Node oluşturulmaz, önce sorulur.** Panel uyarır: *"Sayfa en üstte değil (1200 px aşağı kaydırılmış). ... Test başlarken sayfa en üstte açılır: her testin başında aşağı kaydırmayı elle yapmanız gerekir, yapılmazsa başlangıç ekranı tutmaz ve test hata verebilir."* **Yine de oluştur** node'u bu ekranla oluşturur; **Vazgeç** hiçbir şey yapmaz (sayfa en üste kaydırılıp tekrar basılır). Yalnızca sayfanın kendi kaydırması bakılır; kaydırılmış bir kutu (`overflow:auto`) sorulmaz. Sonraki node'lar sorulmaz: onlara giden yolun kaydırmaları edge'de kayıtlıdır. Gerekçe: [03 > Kaydırma ve state](03-state-eslestirme.md#kaydırma-ve-state) |
 | Birebir eşleşen node yok (element kümesi tüm node'lardan farklı) | **Soru sorulmaz.** Yeni node + `from → yeni` edge |
 | Birebir eşleşen node(lar) var, kullanıcı **"Hayır / Hiçbiri, yeni node"** dedi | Yeni node + `from → yeni` edge |
 | Birebir eşleşen node(lar) var, kullanıcı başka bir aday için **"Evet, bu node"** dedi | Yeni node oluşmaz. `from → seçilen` edge çizilir. Seçilen node'un kayıtlı verisi (ekran görüntüsü, elementler) değişmez. |

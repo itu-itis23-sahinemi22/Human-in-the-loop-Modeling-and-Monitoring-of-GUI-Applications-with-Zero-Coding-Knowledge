@@ -744,12 +744,14 @@ function message(msg) {
 // "Bu sayfa daha önce kaydettiğimiz bir state mi?" sorusunu cevaplamak için
 // background.js bu bilgiyi ister. Parmak izinin tanımı fingerprint.js'tedir.
 // Algoritmanın detayı: docs/03-state-eslestirme.md
+// scroll: sayfanın kaydırma konumu. State'e girmez; background ilk node'u (graph'ın
+// başlangıcı) kaydırılmış bir sayfada oluşturmadan önce kullanıcıya sormak için kullanır.
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'GET_FINGERPRINT') {
     finishPendingKey(); // kararı bekleyen tuş bu edge'e girsin
     finishPendingResize(); // bitmemiş boyut değişimi de
-    sendResponse(fingerprint());
+    sendResponse({ ...fingerprint(), scroll: { x: Math.round(scrollX), y: Math.round(scrollY) } });
   }
   if (message.type === 'MONITOR') setWatch(message);
   if (message.type === 'REPLAY') {

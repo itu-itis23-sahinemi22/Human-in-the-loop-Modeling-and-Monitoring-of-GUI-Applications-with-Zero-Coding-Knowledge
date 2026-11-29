@@ -206,6 +206,7 @@ Sayfa kaydırıldıktan sonra "Node oluştur"a basıldığında iki durum var:
 **Sonuçları:**
 
 - **Kaydırma konumu state'in parçasıdır.** Aynı sayfanın üst ve alt kısmı iki ayrı node olabilir.
+- **Başlangıç node'u sayfanın en üstünde alınmalı.** Sonraki node'lara giden kaydırmalar edge'lerde kayıtlıdır, başlangıca giden ise hiçbir yerde: test (runner, panelde "Başlangıç node'una dön") başlangıç adresini açınca sayfa en üstte gelir. Başlangıç aşağı kaydırılmış ekranda alındıysa ekran tutmaz; kullanıcı her testin başında kaydırmayı elle yapmak zorunda kalır (runner'da hiç yapılamaz, ilk adımda kalır). Bu yüzden ilk node kaydırılmış sayfada istenince panel önce uyarır ([01 > Edge oluşturma kuralları](01-mimari.md#edge-oluşturma-kuralları)).
 - **Model pencere boyutuna bağlıdır.** Ekrana sığan elementler pencere boyutuna ve tarayıcı yakınlaştırmasına göre değişir. Bkz. aşağıda [Pencere boyutu ve state](#pencere-boyutu-ve-state).
 - **Sayfanın kendi kaydırmaları da kaydedilir.** Tarayıcı kullanıcının ve sayfanın yaptığı kaydırmaları ayırt etmez (ör. bir linke tıklanınca sayfa başa kaydırılır). Konum mutlak olduğu için bu kaydırmaları tekrar oynatmak zararsızdır. Edge'e ismini ise kaydırma olmayan son aksiyon verir (`e_Product`, `e_ScrollUp` değil).
 
