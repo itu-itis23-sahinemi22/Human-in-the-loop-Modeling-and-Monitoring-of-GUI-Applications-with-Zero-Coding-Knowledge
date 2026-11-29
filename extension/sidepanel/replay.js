@@ -317,11 +317,13 @@ async function selectText(replay, action, step) {
 
 // Elementin tıklanacak noktası ve türü. Element sayfa durulduktan sonra da gelebilir ya da bir
 // süre başka bir katmanın altında kalabilir: timeout boyunca tekrar denenir. Kayıttaki hedef yok
-// ama selector bulduysa uyarılır. flash: yavaş oynatmada vurgulansın mı.
-async function locate(replay, action, step, flash = true) {
+// ama selector bulduysa uyarılır. flash: yavaş oynatmada vurgulansın mı. hidden: gizli checkbox /
+// radio da kabul edilir (yalnızca doldurma; bkz. checkHidden); o zaman cevapta nokta yoktur.
+async function locate(replay, action, step, flash = true, hidden = false) {
   const deadline = Date.now() + REPLAY_TIMEOUT_MS;
   for (;;) {
-    const found = await inPage(replay, { op: 'locate', ...ref(action), highlight: flash && replay.slow ? REPLAY_FLASH_MS : 0 });
+    const found = await inPage(replay, { op: 'locate', ...ref(action), highlight: flash && replay.slow ? REPLAY_FLASH_MS : 0, hidden });
+    if (found.hidden) return found;
     if (!found.missing && !found.covered) {
       if (found.viaSelector) warnSelector(action, step);
       return found;
@@ -353,7 +355,8 @@ function warnSelector(action, step) {
 // mi; değilse tıklanır), metin (içerik seçilip yerine yazılır; boşsa silinir).
 async function fill(replay, action, step) {
   const value = valueOf(action, replay.secrets);
-  const found = await locate(replay, action, step);
+  const found = await locate(replay, action, step, true, true);
+  if (found.hidden) return checkHidden(replay, action, step, Boolean(value), found.checked);
   if (found.kind === 'select') return inPage(replay, { op: 'choose', ...ref(action), value });
   if (found.kind === 'check') return found.checked === Boolean(value) ? undefined : click(replay, action, step);
   const focused = await inPage(replay, { op: 'focus', ...ref(action), select: true });
@@ -361,6 +364,20 @@ async function fill(replay, action, step) {
   const text = String(value ?? '');
   if (text) await cdp(replay, 'Input.insertText', { text });
   else await press(replay, 'Delete');
+}
+
+// GİZLİ CHECKBOX / RADIO (content.js > hiddenToggle; runner/lib/actions.js > checkHidden aynısını
+// yapar): fare ulaşamaz. Kayıttaki durumdaysa yapılacak bir şey yoktur: onu bir önceki aksiyon
+// (label tıklaması) ya da sitenin kendi kodu zaten kurmuştur. Değilse sayfanın içinden tıklanır
+// (el.click(); sitenin kendi kodunun yaptığı gibi, sayfa 'change' olayını görür) ve adıma uyarı
+// yazılır: bu adımı gerçek bir fare değil oynatma yaptı.
+async function checkHidden(replay, action, step, value, checked) {
+  if (checked === value) return;
+  const result = await inPage(replay, { op: 'toggle', ...ref(action) });
+  const verb = value ? 'işaretlendi' : 'işareti kaldırıldı';
+  if (result.missing) throw new Error(`gizli checkbox bulunamadı (selector: ${action.selector}).`);
+  if (result.checked !== value) throw new Error(`gizli checkbox ${value ? 'işaretlenemedi' : 'işareti kaldırılamadı'} (selector: ${action.selector}).`);
+  warnStep(step, `"${action.label}": checkbox ekranda görünmüyor (gizli); fareyle tıklanamadığı için sayfanın içinden ${verb}.`);
 }
 
 // Şifre alanları kayıtta "******" olarak saklanır; gerçek değeri kullanıcı oynatmadan önce girer.

@@ -260,7 +260,7 @@ Testi çalıştıranın ekranı ne olursa olsun sayfa kayıttaki boyutu görür 
 |---|---|
 | `click` | `click()` |
 | `multiclick` | `click({ clickCount: count })`: hızlı art arda `count` tıklama (`dblclick` de oluşur). `bot: true` ise basıp bırakmalar DevTools protokolüyle, cevapları beklenmeden bir anda gönderilir (bot ya da makro gibi; `botClick`) |
-| `input` | Alanın türüne göre `fill()`, `selectOption()` ya da `setChecked()`. `******` değeri secrets dosyasından gelir. |
+| `input` | Alanın türüne göre `fill()`, `selectOption()` ya da `setChecked()`. `******` değeri secrets dosyasından gelir. Görünmeyen (`display:none`) bir checkbox / radio'da (kayıtta `target.index` `null`; ör. sitenin arama kutusunun durumunu tuttuğu `#__search`) `setChecked()` çalışmaz: checkbox kayıttaki durumdaysa geçilir, değilse sayfanın içinden `el.click()` ile tıklanır, uyarıyla ([docs/04 > Aksiyon](../docs/04-veri-modeli.md)). |
 | `enter` | `press('Enter')` |
 | `key` | `press(key)`, `count` kez. Hedef yoksa (odakta element yoktu) `keyboard.press(key)`. |
 | `contextmenu` | `click({ button: 'right' })` |

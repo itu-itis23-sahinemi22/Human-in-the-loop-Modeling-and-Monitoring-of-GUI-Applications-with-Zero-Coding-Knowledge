@@ -118,11 +118,31 @@ function isClickableOnScreen(el) {
 // Örnek: "button:login-button", "input:user-name", "button:Paylaş", "a"
 // Aynı anahtarlı birden fazla element olabilir (ör. her satırdaki "Sil" butonu); state
 // bunları sayar, aksiyon hedefi de "bu anahtarın ekrandaki n'incisi" diye tutulur.
+// Kütüphanenin ürettiği id ve name kimlik sayılmaz (bkz. isGeneratedId): sıradakine geçilir.
 function elementKey(el) {
   const tag = el.tagName.toLowerCase();
-  const name = el.id || el.getAttribute('data-testid') || el.getAttribute('data-test')
-    || el.getAttribute('name') || el.getAttribute('aria-label') || functionText(el) || el.getAttribute('type') || '';
+  const name = stableId(el.id) || el.getAttribute('data-testid') || el.getAttribute('data-test')
+    || stableId(el.getAttribute('name')) || el.getAttribute('aria-label') || functionText(el) || el.getAttribute('type') || '';
   return name ? `${tag}:${name}` : tag;
+}
+
+// ÜRETİLMİŞ KİMLİKLER: bazı kütüphaneler elementlere sayfa her açıldığında (bazen her çizimde)
+// yeniden üretilen id verir. Aynı ekran her seferinde başka id'lerle gelir: kimlik sayılsalar
+// aynı ekran ayrı state olur, kayıttaki hedef ve selector bir sonraki açılışta bulunamaz.
+//   - React'in useId'si: ":r7e:" (React 18), "«r7e»" (19.0 / 19.1), "_r_7e_" (19.2+);
+//     sunucuda üretilende R büyük ("_R_52if9_"). Başka bir id'nin içinde de olabilir
+//     ("radix-:r1:", "_r_7e_-label").
+//   - UUID içeren id'ler: "item-7a729e6d-6686-4db2-a187-26d37da79eff" (GitHub'ın Primer'ı).
+//     UUID kalıcı bir kayıt numarası olsa bile veridir (link metni gibi), tür değildir.
+const GENERATED_ID = /:[rR][0-9a-z]+:|«[rR][0-9a-z]+»|_[rR]_[0-9a-z]+_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+function isGeneratedId(value) {
+  return GENERATED_ID.test(value);
+}
+
+// Kimlik olarak kullanılabilecek değer: üretilmişse boş.
+function stableId(value) {
+  return value && !isGeneratedId(value) ? value : '';
 }
 
 // Kimliği olmayan elementin ne işe yaradığını söyleyen metin: buton yazısı ("Paylaş",

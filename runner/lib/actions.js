@@ -22,7 +22,7 @@ export async function playAction(page, action, run) {
     case 'contextmenu': return (await elementOf(page, action, run)).click({ button: 'right', timeout: run.timeout });
     case 'hover': return (await elementOf(page, action, run)).hover({ timeout: run.timeout });
     case 'focus': return (await elementOf(page, action, run)).focus();
-    case 'input': return fill(await elementOf(page, action, run), valueOf(action, run.secrets), run);
+    case 'input': return fill(await elementOf(page, action, run, true), valueOf(action, run.secrets), run, action);
     case 'enter': return (await elementOf(page, action, run)).press('Enter', { timeout: run.timeout });
     case 'key': return pressKey(page, action, run);
     case 'scroll': return scroll(page, action);
@@ -127,8 +127,9 @@ async function selectText(page, action, run) {
 
 // Aksiyonun elementi. Element sayfa durulduktan sonra da gelebilir: hedef ve selector
 // timeout boyunca tekrar denenir. Hedef bulunamayıp selector'la bulunursa uyarı verilir:
-// kayıttaki düzeyde aynı element olmayabilir.
-async function elementOf(page, action, { timeout, warn }) {
+// kayıttaki düzeyde aynı element olmayabilir. hidden: görünmeyen checkbox / radio da kabul edilir
+// (yalnızca doldurma; bkz. checkHidden).
+async function elementOf(page, action, { timeout, warn }, hidden = false) {
   const deadline = Date.now() + timeout;
   for (;;) {
     if (action.target?.index) {
@@ -141,6 +142,7 @@ async function elementOf(page, action, { timeout, warn }) {
         if (action.target?.index) warn(`"${action.label}": hedef (${action.target.key} #${action.target.index}) ekranda yok, selector kullanıldı (${action.selector}).`);
         return locator;
       }
+      if (hidden && !action.target?.index && await isCheckbox(locator)) return locator;
     }
     if (Date.now() > deadline) {
       const target = action.target ? `${action.target.key} #${action.target.index}` : 'hedef yok';
@@ -195,11 +197,36 @@ function valueOf(action, secrets) {
 
 // Kayıttaki değer alanın türüne göre: metin (fill), açılır liste (seçenek değeri), checkbox /
 // radio (işaretli mi). Zengin metin editörüne (contenteditable) de fill yazar.
-async function fill(element, value, { timeout }) {
+async function fill(element, value, { timeout, warn }, action) {
   const kind = await element.evaluate((el) => (el.tagName === 'SELECT' ? 'select' : el.type === 'checkbox' || el.type === 'radio' ? 'check' : 'fill'));
   if (kind === 'select') return element.selectOption(String(value), { timeout });
-  if (kind === 'check') return element.setChecked(Boolean(value), { timeout });
+  if (kind === 'check') {
+    if (await element.isVisible()) return element.setChecked(Boolean(value), { timeout });
+    return checkHidden(element, Boolean(value), action, warn);
+  }
   return element.fill(String(value), { timeout });
+}
+
+// GİZLİ CHECKBOX / RADIO (panelde sidepanel/replay.js > checkHidden, sayfadaki kural content.js >
+// hiddenToggle): bazı siteler menü ya da arama kutusunun açık / kapalı durumunu görünmeyen
+// (display:none) bir checkbox'ta tutar; onu label ya da sitenin kendi kodu değiştirir, kayıt
+// 'change' olayını kaydeder (hedefin index'i null). Playwright görünmeyen elemente tıklamaz.
+// Checkbox kayıttaki durumdaysa yapılacak bir şey yoktur (önceki aksiyon ya da site kurmuştur);
+// değilse sayfanın içinden tıklanır (el.click(): sayfa 'change' olayını görür), uyarı yazılır.
+async function checkHidden(element, value, action, warn) {
+  const { clicked, checked } = await element.evaluate((el, value) => {
+    const clicked = el.checked !== value;
+    if (clicked) el.click();
+    return { clicked, checked: el.checked };
+  }, value);
+  if (checked !== value) throw new Error(`"${action.label}" gizli checkbox ${value ? 'işaretlenemedi' : 'işareti kaldırılamadı'} (selector: ${action.selector}).`);
+  if (clicked) warn(`"${action.label}": checkbox ekranda görünmüyor (gizli); fareyle tıklanamadığı için sayfanın içinden ${value ? 'işaretlendi' : 'işareti kaldırıldı'}.`);
+}
+
+// Seçicinin bulduğu element bir checkbox / radio mu (görünmese de)? Yoksa hemen false.
+async function isCheckbox(locator) {
+  if (!(await locator.count().catch(() => 0))) return false;
+  return locator.evaluate((el) => el.type === 'checkbox' || el.type === 'radio', null, { timeout: 1000 }).catch(() => false);
 }
 
 // Tuş, kayıttaki gibi Playwright biçimindedir ("Escape", "Control+Enter"); count kez basılır.

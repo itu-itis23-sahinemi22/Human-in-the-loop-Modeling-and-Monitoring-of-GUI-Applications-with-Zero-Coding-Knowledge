@@ -82,6 +82,8 @@ Sayfadaki **şu an etkileşime girilebilen** (ekranda, kaydırmadan tıklanabile
 
 Kimlik için öncelik sırası: `id` > `data-testid` > `data-test` > `name` > `aria-label` > **işlev metni** > `type`. Hiçbiri yoksa sadece etiket adı kullanılır. İşlev metni, kimliği olmayan elementin ne işe yaradığını söyler: buton yazısı, form alanının etiketi ya da placeholder'ı (`functionText()`). Kimliksiz iki farklı buton ("Paylaş", "Kopyala") böylece aynı türe düşmez.
 
+**Üretilmiş id'ler kimlik sayılmaz** (`fingerprint.js > isGeneratedId()`). Bazı kütüphaneler elementlere sayfa her açıldığında yeniden üretilen id verir: React'in `useId`'si (`:r7e:`, `«r7e»`, `_r_7e_`; sunucuda `_R_52if9_`) ve UUID içeren id'ler (GitHub'ın Primer'ı: `item-7a729e6d-6686-4db2-a187-26d37da79eff`). Bunlar kimlik sayılsaydı aynı ekran her açılışta başka bir state olurdu (GitHub'da aynı Dashboard dört ayrı node), kayıttaki hedef ve selector (`#_r_7e_`) bir sonraki açılışta bulunamazdı. Böyle bir `id` ya da `name` atlanır, sıradaki kimliğe geçilir (`<button id="_R_52if9_">Hesap</button>` → `"button:Hesap"`); `content.js > cssSelector()` de onları kullanmaz. Bu kuraldan önce kaydedilmiş node'larda üretilmiş id'li anahtarlar kalır: o graph yeniden kaydedilmelidir.
+
 Parmak izi şöyle saklanır (her satır bir tür, `types` Ayarlar filtresi içindir):
 
 ```

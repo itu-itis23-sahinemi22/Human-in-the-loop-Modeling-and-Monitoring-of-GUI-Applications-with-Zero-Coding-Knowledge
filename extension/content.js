@@ -923,7 +923,10 @@ function sendHover(el) {
 // bu sayfanın gönderdiği aksiyonları background kaydetmez.
 //   settled : sayfa durulunca parmak izi
 //   locate  : elementin tıklanacak noktası (ekran dışındaysa önce kaydırılır), noktada başka
-//             bir katman var mı, türü; vurgu istenirse element o süre boyunca çerçevelenir
+//             bir katman var mı, türü; vurgu istenirse element o süre boyunca çerçevelenir.
+//             hidden: element ekranda yoksa gizli checkbox / radio da kabul edilir (bkz.
+//             hiddenToggle); cevap { hidden: true, kind: 'check', checked }, nokta yoktur
+//   toggle  : gizli checkbox / radio'yu sayfanın içinden tıkla (el.click()); { checked }
 //   focus   : elemente odaklan; select ise içeriğini seç (yazılacak metin eskisinin yerine geçer)
 //   choose  : açılır listede değeri seç
 //   scroll  : sayfayı ya da kutuyu kayıttaki konuma kaydır
@@ -933,7 +936,7 @@ function sendHover(el) {
 //   clipboardWatch / clipboardSeen : kopyala / kes kısayolundan önce izlemeye başla / sonra ne oldu
 //             (fingerprint.js > PANO); { operation, blocked } ya da null
 //   paste   : odaktaki elemente kayıttaki metinle 'paste' olayı (fingerprint.js > firePaste); { blocked }
-async function replayRequest({ op, target, selector, highlight, select, value, x, y, text, start, end }) {
+async function replayRequest({ op, target, selector, highlight, select, value, x, y, text, start, end, hidden }) {
   if (op === 'settled') {
     await settled();
     return fingerprint();
@@ -947,8 +950,17 @@ async function replayRequest({ op, target, selector, highlight, select, value, x
     box.scrollTo({ left: x, top: y, behavior: 'instant' });
     return {};
   }
+  if (op === 'toggle') {
+    const box = hiddenToggle(target, selector);
+    if (!box) return { missing: true };
+    box.click(); // sayfanın kendi kodunun yaptığı gibi: 'click', 'input' ve 'change' olayları gider
+    return { checked: box.checked };
+  }
   const found = replayElement(target, selector);
-  if (!found) return { missing: true };
+  if (!found) {
+    const box = op === 'locate' && hidden ? hiddenToggle(target, selector) : null;
+    return box ? { hidden: true, kind: 'check', checked: box.checked } : { missing: true };
+  }
   const { el, viaSelector } = found;
   if (op === 'locate') {
     if (!clickPoint(el)) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
@@ -996,8 +1008,32 @@ function replayElement(target, selector) {
   } catch {
     return null;
   }
-  if (!el || !el.getClientRects().length || el.checkVisibility?.() === false) return null;
+  if (!el || !isDrawn(el)) return null;
   return { el, viaSelector: Boolean(target?.index) };
+}
+
+// Element çizilmiş mi (display:none ya da içeriği gizlenmiş bir kutunun içinde değil)?
+function isDrawn(el) {
+  return el.getClientRects().length > 0 && el.checkVisibility?.() !== false;
+}
+
+// GİZLİ CHECKBOX / RADIO: bazı siteler bir menünün ya da arama kutusunun açık / kapalı durumunu
+// ekranda hiç görünmeyen (display:none) bir checkbox'ta tutar (ör. Material for MkDocs: #__search,
+// #__drawer). Checkbox'ı ya kullanıcının tıkladığı label ya da sitenin kendi kodu (arama kutusu
+// odaklanınca el.click()) değiştirir; tarayıcı bu 'change' olayını gerçek sayar, kayıt da
+// kaydeder (hedefin index'i null: element o an tıklanabilir değildi). Fare böyle bir elemente
+// ulaşamaz. Oynatma onu yalnızca kayıtta da tıklanamayan (index null) ve şu an da çizilmemiş bir
+// checkbox / radio ise kabul eder; görünen bir checkbox her zaman fareyle tıklanır.
+function hiddenToggle(target, selector) {
+  if (target?.index || !selector) return null;
+  let el = null;
+  try {
+    el = document.querySelector(selector);
+  } catch {
+    return null;
+  }
+  if (!el || !(el.type === 'checkbox' || el.type === 'radio') || isDrawn(el)) return null;
+  return el;
 }
 
 // Elementin ekranda kalan ilk parçasının ortası (fingerprint.js > isClickableOnScreen gibi).
@@ -1057,14 +1093,16 @@ function logState(action) {
 // Elementi sayfada TEKİL olarak bulan bir CSS selector üretir.
 // Öncelik: #id > [data-testid] > [data-test] > [name] > [aria-label] > body'den yol
 // Sıralamanın sebebi: ilk sıradakiler sayfa tasarımı değişse de genelde sabit kalır.
+// Kütüphanenin her açılışta yeniden ürettiği id ve name kullanılmaz (fingerprint.js > isGeneratedId):
+// bir sonraki açılışta o selector hiçbir elementi bulmaz.
 function cssSelector(el) {
   if (!document.body.contains(el)) return el.tagName.toLowerCase();
 
-  if (el.id && isUnique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
+  if (stableId(el.id) && isUnique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
 
   for (const attr of ['data-testid', 'data-test', 'name', 'aria-label']) {
     const value = el.getAttribute(attr);
-    if (!value) continue;
+    if (!value || (attr === 'name' && isGeneratedId(value))) continue;
     const selector = `${el.tagName.toLowerCase()}[${attr}="${value.replace(/"/g, '\\"')}"]`;
     if (isUnique(selector)) return selector;
   }
@@ -1090,7 +1128,9 @@ function isUnique(selector) {
 
 // Form alanının insan tarafından okunabilir adı: "Username", "Password"...
 function fieldName(el) {
-  const name = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.placeholder
-    || el.name || el.id || el.type || 'field';
-  return name.replace(/\s+/g, ' ').trim().slice(0, 30);
+  // Adaylar sırayla denenir, boşluktan ibaret olan atlanır: yalnızca ikon (svg) içeren gizli bir
+  // label'ın metni "\n  \n" olabilir; o zaman ad boş kalırdı ("Check ").
+  const names = [el.getAttribute('aria-label'), el.labels?.[0]?.innerText, el.placeholder, el.name, el.id, el.type];
+  const name = names.map((n) => (n ?? '').replace(/\s+/g, ' ').trim()).find(Boolean) ?? 'field';
+  return name.slice(0, 30);
 }
