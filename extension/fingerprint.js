@@ -134,7 +134,9 @@ function elementKey(el) {
 //     ("radix-:r1:", "_r_7e_-label").
 //   - UUID içeren id'ler: "item-7a729e6d-6686-4db2-a187-26d37da79eff" (GitHub'ın Primer'ı).
 //     UUID kalıcı bir kayıt numarası olsa bile veridir (link metni gibi), tür değildir.
-const GENERATED_ID = /:[rR][0-9a-z]+:|«[rR][0-9a-z]+»|_[rR]_[0-9a-z]+_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+//   - Ember'ın id'leri: "ember123" (LinkedIn). Sayfa her açıldığında sayaç baştan sayar, aynı
+//     element başka bir sayı alır.
+const GENERATED_ID = /:[rR][0-9a-z]+:|«[rR][0-9a-z]+»|_[rR]_[0-9a-z]+_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|^ember\d+$/i;
 
 function isGeneratedId(value) {
   return GENERATED_ID.test(value);
@@ -196,6 +198,222 @@ function visibleText(el) {
   const text = el.getAttribute('aria-label') || el.innerText || el.value
     || el.getAttribute('title') || el.querySelector?.('img[alt]')?.alt || '';
   return String(text).replace(/\s+/g, ' ').trim().slice(0, 40);
+}
+
+
+// -----------------------------------------------------------------------------
+// LOCATOR'LAR: bir elementi bulmanın bütün yolları (docs/04 > Aksiyon > locators)
+// -----------------------------------------------------------------------------
+// Kayıt her element aksiyonunda elementin bütün locator'larını saklar, tek bir selector'ı değil.
+// Bir site bir yolu bozsa da (LinkedIn'in her açılışta değişen ember id'leri, değişen buton yazısı)
+// diğerleri elementi bulur. Her locator'ın yanında kayıt anında sayfada KAÇ elementle eşleştiği
+// durur (matches): 1 tekil ve güçlüdür, fazlası elementi tek başına seçemez. Locator'lar öncelik
+// sırasıyladır (LOCATOR_KINDS); oynatma bu sırayla dener.
+//   { kind: 'target', value: { key, index } }   türün ekrandaki n'incisi (state ile aynı düzey)
+//   { kind: 'testId', value: { attr, value } }  data-testid / data-test / data-cy / data-qa
+//   { kind: 'id',     value: 'login-button' }   üretilmiş değilse (isGeneratedId)
+//   { kind: 'role',   value: { role, name } }   rol + erişilebilir ad (Playwright'ın getByRole'ü gibi)
+//   { kind: 'label',  value: 'Kullanıcı adı' }  form alanının etiketi ya da placeholder'ı
+//   { kind: 'name',   value: 'user-name' }      name niteliği (üretilmiş değilse)
+//   { kind: 'text',   value: { tag, text } }    elementin görünen yazısı (linkler dahil)
+//   { kind: 'css',    value: '#user-name' }     tekil CSS selector (cssSelector)
+//   { kind: 'point',  value: { x, y } }         ekrandaki nokta; kayıt üretmez, yalnızca kullanıcı
+//                                               oynatmada gösterirse yazılır (docs: plan > C)
+// Ayrıca elementin tarifi (profileOf) saklanır: hiçbir locator tutmadığında oynatma ekrandaki
+// elementleri buna benzerliğine göre sıralar.
+const LOCATOR_KINDS = ['target', 'testId', 'id', 'role', 'label', 'name', 'text', 'css', 'point'];
+const TEST_ID_ATTRS = ['data-testid', 'data-test', 'data-cy', 'data-qa'];
+const LOCATOR_TEXT_MAX = 80; // daha uzun yazı veridir (paragraf, kart içeriği): text locator'ı olmaz
+
+// Aksiyona eklenen alanlar: { locators, profile }. visible: ekrandaki etkileşimli elementler
+// (çağıran zaten hesapladıysa tekrar hesaplanmasın).
+function locatorFields(el, visible = interactableElements()) {
+  return { locators: locatorsOf(el, visible), profile: profileOf(el) };
+}
+
+function locatorsOf(el, visible = interactableElements()) {
+  const found = [];
+  const add = (kind, value) => found.push({ kind, value, matches: locatorMatches({ kind, value }).length });
+  if (el.matches(INTERACTIVE)) {
+    const target = targetOf(el, visible);
+    if (target.index) add('target', target);
+  }
+  const testAttr = TEST_ID_ATTRS.find((attr) => el.getAttribute(attr));
+  if (testAttr) add('testId', { attr: testAttr, value: el.getAttribute(testAttr) });
+  if (stableId(el.id)) add('id', el.id);
+  const role = roleOf(el);
+  const name = accessibleName(el);
+  if (role && name) add('role', { role, name });
+  const label = isFormField(el) ? formLabel(el) : '';
+  if (label) add('label', label);
+  if (stableId(el.getAttribute('name'))) add('name', el.getAttribute('name'));
+  const text = isFormField(el) ? '' : locatorText(el); // alanın değeri asla (şifre olabilir)
+  if (text) add('text', { tag: el.tagName.toLowerCase(), text });
+  add('css', cssSelector(el));
+  return found;
+}
+
+// Locator'ın şu an sayfada eşleştiği, çizilmiş elementler (belge sırasıyla). Hem kayıt (matches)
+// hem oynatma kullanır.
+function locatorMatches({ kind, value }) {
+  const query = (selector) => {
+    try {
+      return [...document.querySelectorAll(selector)];
+    } catch {
+      return [];
+    }
+  };
+  let all = [];
+  switch (kind) {
+    case 'target': all = [targetElement(value)].filter(Boolean); break;
+    case 'testId': all = query(`[${value.attr}="${CSS.escape(value.value)}"]`); break;
+    case 'id': all = query(`[id="${CSS.escape(value)}"]`); break;
+    case 'name': all = query(`[name="${CSS.escape(value)}"]`); break;
+    case 'css': all = query(value); break;
+    case 'role': all = query(`${INTERACTIVE}, [role]`).filter((el) => roleOf(el) === value.role && accessibleName(el) === value.name); break;
+    case 'label': all = query('input, textarea, select').filter((el) => isFormField(el) && formLabel(el) === value); break;
+    case 'text': all = query(value.tag).filter((el) => !isFormField(el) && locatorText(el) === value.text); break;
+    case 'point': {
+      const hit = document.elementFromPoint(value.x, value.y);
+      all = hit ? [hit.closest(INTERACTIVE) || hit] : [];
+      break;
+    }
+    default: all = [];
+  }
+  return all.filter(isDrawn);
+}
+
+// Elementin rolü: role niteliği, yoksa etiketinden (HTML'in örtük rolleri, sık kullanılanlar).
+// Bilinmiyorsa boş: o elementin role locator'ı olmaz.
+function roleOf(el) {
+  const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
+  if (explicit) return explicit;
+  const tag = el.tagName;
+  if (tag === 'A' || tag === 'AREA') return el.hasAttribute('href') ? 'link' : '';
+  if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button';
+  if (tag === 'TEXTAREA') return 'textbox';
+  if (tag === 'SELECT') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
+  if (tag === 'OPTION') return 'option';
+  if (tag === 'INPUT') {
+    const type = el.type;
+    if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button';
+    if (type === 'checkbox' || type === 'radio') return type;
+    if (type === 'range') return 'slider';
+    if (type === 'number') return 'spinbutton';
+    if (type === 'search') return 'searchbox';
+    return ['text', 'email', 'tel', 'url', 'password', ''].includes(type) ? 'textbox' : '';
+  }
+  if (el.isContentEditable) return 'textbox';
+  return '';
+}
+
+// Erişilebilir ad (ekran okuyucunun okuduğu ad, kısaltılmış): aria-labelledby, form alanında
+// etiketi (değeri asla), diğerlerinde aria-label / yazı / title / görselin alt metni.
+function accessibleName(el) {
+  const ids = el.getAttribute('aria-labelledby');
+  if (ids) {
+    const text = ids.split(/\s+/).map((id) => document.getElementById(id)?.innerText ?? '').join(' ');
+    const name = squeezeText(text);
+    if (name) return name.slice(0, LOCATOR_TEXT_MAX);
+  }
+  if (isFormField(el)) return (squeezeText(el.getAttribute('aria-label') ?? '') || formLabel(el)).slice(0, LOCATOR_TEXT_MAX);
+  return visibleText(el);
+}
+
+// Form alanının görünen adı: bağlı <label>, yoksa placeholder, yoksa title.
+function formLabel(el) {
+  return squeezeText(el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('title') || '').slice(0, LOCATOR_TEXT_MAX);
+}
+
+// Elementin kendi görünen yazısı (aria-label değil); uzunsa boş (veri sayılır). Uzun içerikli
+// kutularda innerText pahalıdır: önce textContent'in uzunluğuna bakılır.
+function locatorText(el) {
+  if ((el.textContent?.length ?? 0) > LOCATOR_TEXT_MAX * 5) return '';
+  const text = squeezeText(el.innerText || (el.tagName === 'INPUT' ? el.value : '') || '');
+  return text.length <= LOCATOR_TEXT_MAX ? text : '';
+}
+
+function squeezeText(text) {
+  return String(text).replace(/\s+/g, ' ').trim();
+}
+
+// ELEMENTİN TARİFİ: hiçbir locator tutmayınca benzerlik için. Etiket, rol, ad, yazı, class'lar,
+// kayıttaki yeri (görünen alana göre CSS pikseli) ve kapsam zinciri. Form alanının değeri girmez.
+function profileOf(el) {
+  const box = el.getBoundingClientRect();
+  const classes = [...el.classList].filter((c) => !/\d{3,}/.test(c) && !/^(css|sc|jsx|emotion)-/.test(c)).slice(0, 8);
+  return {
+    tag: el.tagName.toLowerCase(), role: roleOf(el), name: accessibleName(el),
+    text: isFormField(el) ? '' : locatorText(el), classes,
+    rect: { x: Math.round(box.left), y: Math.round(box.top), w: Math.round(box.width), h: Math.round(box.height) },
+    scopes: scopeChain(el),
+  };
+}
+
+// KAPSAM ZİNCİRİ: elementin kalıcı kimliği olan üst elementleri, dıştan içe:
+// ["main#content", "div#mp-itn"]. Kimlik: üretilmemiş id, test id, ya da aria-label'lı bölge
+// (section, nav, aside, form, dialog ya da role niteliği olan element). Dinamik alanlar bu
+// adlarla tanımlanır (plan > D).
+function scopeChain(el) {
+  const chain = [];
+  for (let node = el.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const name = scopeName(node);
+    if (name) chain.unshift(name);
+  }
+  return chain;
+}
+
+function scopeName(node) {
+  const tag = node.tagName.toLowerCase();
+  if (stableId(node.id)) return `${tag}#${node.id}`;
+  const testAttr = TEST_ID_ATTRS.find((attr) => node.getAttribute(attr));
+  if (testAttr) return `${tag}[${testAttr}="${node.getAttribute(testAttr)}"]`;
+  const label = node.getAttribute('aria-label');
+  if (label && (node.matches('section, nav, aside, form, dialog, main, header, footer') || node.hasAttribute('role'))) {
+    return `${tag}[aria-label="${squeezeText(label).slice(0, LOCATOR_TEXT_MAX)}"]`;
+  }
+  return '';
+}
+
+// Elementi sayfada TEKİL olarak bulan bir CSS selector üretir.
+// Öncelik: #id > [data-testid] > [data-test] > [name] > [aria-label] > body'den yol
+// Sıralamanın sebebi: ilk sıradakiler sayfa tasarımı değişse de genelde sabit kalır.
+// Kütüphanenin her açılışta yeniden ürettiği id ve name kullanılmaz (isGeneratedId):
+// bir sonraki açılışta o selector hiçbir elementi bulmaz.
+function cssSelector(el) {
+  if (!document.body.contains(el)) return el.tagName.toLowerCase();
+
+  if (stableId(el.id) && isUnique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
+
+  for (const attr of ['data-testid', 'data-test', 'name', 'aria-label']) {
+    const value = el.getAttribute(attr);
+    if (!value || (attr === 'name' && isGeneratedId(value))) continue;
+    const selector = `${el.tagName.toLowerCase()}[${attr}="${value.replace(/"/g, '\\"')}"]`;
+    if (isUnique(selector)) return selector;
+  }
+
+  // Yedek plan: body'den elemana uzanan yol. Ör: "body > div:nth-of-type(2) > button"
+  const parts = [];
+  for (let node = el; node && node !== document.body; node = node.parentElement) {
+    let part = node.tagName.toLowerCase();
+    const sameTagSiblings = [...node.parentElement.children].filter((c) => c.tagName === node.tagName);
+    if (sameTagSiblings.length > 1) part += `:nth-of-type(${sameTagSiblings.indexOf(node) + 1})`;
+    parts.unshift(part);
+  }
+  return ['body', ...parts].join(' > ');
+}
+
+function isUnique(selector) {
+  try {
+    return document.querySelectorAll(selector).length === 1;
+  } catch {
+    return false;
+  }
+}
+
+// Element çizilmiş mi (display:none ya da içeriği gizlenmiş bir kutunun içinde değil)?
+function isDrawn(el) {
+  return el.getClientRects().length > 0 && el.checkVisibility?.() !== false;
 }
 
 

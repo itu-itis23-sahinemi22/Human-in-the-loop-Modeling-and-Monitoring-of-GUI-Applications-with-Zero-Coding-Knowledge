@@ -80,7 +80,7 @@ function onClick(event) {
   if (isFormField(el) || el.isContentEditable) return;
 
   const visible = interactableElements();
-  const click = { type: 'click', target: targetOf(el, visible), selector: cssSelector(el), label: visibleText(el) || el.tagName.toLowerCase() };
+  const click = { type: 'click', target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible), label: visibleText(el) || el.tagName.toLowerCase() };
   const screen = countElements(visible);
   const count = event.detail;
   if (count >= 2 && clickGesture?.el === el && clickGesture.time === lastSentTime) {
@@ -139,7 +139,7 @@ async function clickFromPanel(el, count = 1, bot = false) {
   }
   const visible = interactableElements();
   const screen = countElements(visible);
-  const click = { type: 'click', target: targetOf(target, visible), selector: cssSelector(target), label: visibleText(target) || target.tagName.toLowerCase() };
+  const click = { type: 'click', target: targetOf(target, visible), selector: cssSelector(target), ...locatorFields(target, visible), label: visibleText(target) || target.tagName.toLowerCase() };
   const action = count > 1 ? { ...click, type: 'multiclick', count, label: multiClickLabel(click.label, count), ...(bot && { bot: true }) } : click;
   send(action, screen, count > 1 ? { clickLabel: click.label } : {}); // önce aksiyon, sonra sayfanın tepkisi (onClick gibi)
   const mouseAt = { clientX: at.x, clientY: at.y };
@@ -252,7 +252,7 @@ function onMouseUp(event) {
 
 function sendSelection({ el, text, start, end }, screen, replaces) {
   send({
-    type: 'select', text, selector: cssSelector(el), label: `Select "${shortText(text)}"`,
+    type: 'select', text, selector: cssSelector(el), ...locatorFields(el), label: `Select "${shortText(text)}"`,
     ...(isFormField(el) && { target: targetOf(el) }),
     ...(start !== undefined && { start, end }),
   }, screen, replaces ? { replaces } : {});
@@ -323,7 +323,7 @@ function onScrollbar(el, event) {
 function dragStartOf(el, { x, y }) {
   const visible = interactableElements();
   return {
-    el, x, y, screen: countElements(visible), selector: cssSelector(el), name: dragName(el),
+    el, x, y, screen: countElements(visible), selector: cssSelector(el), fields: locatorFields(el, visible), name: dragName(el),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el, visible) }),
   };
 }
@@ -371,13 +371,13 @@ function sendDrag(start, under, x, y, native) {
   if (drop) {
     const box = drop.getBoundingClientRect();
     to = {
-      selector: cssSelector(drop), x: Math.round(x - box.left), y: Math.round(y - box.top),
+      selector: cssSelector(drop), ...locatorFields(drop), x: Math.round(x - box.left), y: Math.round(y - box.top),
       ...(drop.matches(INTERACTIVE) && { target: targetOf(drop) }),
     };
   }
   const signed = (n) => (n > 0 ? `+${n}` : String(n));
   send({
-    type: 'drag', ...(start.target && { target: start.target }), selector: start.selector, to, dx, dy, ...(native && { native: true }),
+    type: 'drag', ...(start.target && { target: start.target }), selector: start.selector, ...start.fields, to, dx, dy, ...(native && { native: true }),
     label: `Drag ${start.name} ` + (drop ? `→ ${dragName(drop)}` : `(${signed(dx)}, ${signed(dy)})`),
   }, start.screen);
 }
@@ -403,6 +403,7 @@ function onClipboard(event) {
   setTimeout(() => send({
     type: 'clipboard', operation, text, blocked: event.defaultPrevented,
     selector: el && el !== document.body ? cssSelector(el) : null,
+    ...(el && el !== document.body && locatorFields(el, visible)),
     ...(field && isFormField(field) && { target: targetOf(field, visible) }),
     label: text ? `${verb} "${shortText(text)}"` : `${verb} (boş)`,
   }, screen));
@@ -418,7 +419,7 @@ function onContextMenu(event) {
   const visible = interactableElements();
   const screen = countElements(visible);
   const action = {
-    type: 'contextmenu', selector: cssSelector(el),
+    type: 'contextmenu', selector: cssSelector(el), ...locatorFields(el, visible),
     label: 'Right click ' + ((isFormField(el) ? fieldName(el) : visibleText(el)) || el.tagName.toLowerCase()),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el, visible) }),
   };
@@ -457,7 +458,7 @@ function onFocusIn(event) {
   tabPress = null;
   const visible = interactableElements();
   send({
-    type: 'focus', selector: cssSelector(el),
+    type: 'focus', selector: cssSelector(el), ...locatorFields(el, visible),
     label: 'Focus ' + ((isFormField(el) ? fieldName(el) : visibleText(el)) || el.tagName.toLowerCase()),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el, visible) }),
   }, screen);
@@ -492,7 +493,7 @@ function onKeyDown(event) {
   const page = el === document.body || el === document.documentElement; // odakta bir element yok
   const action = key && {
     type: 'key', key, count: 1, label: 'Press ' + key,
-    ...(page ? { selector: null } : { target: targetOf(el, visible), selector: cssSelector(el) }),
+    ...(page ? { selector: null } : { target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible) }),
   };
   if (selecting || scrolling) return deferKey(event, action, countElements(visible), el);
   send(action, countElements(visible));
@@ -551,7 +552,7 @@ function recordEnter(el) {
   // Kayıttaki sıra "önce yaz, sonra Enter" olsun diye değeri burada kaydediyoruz.
   recordValue(el);
   const visible = interactableElements();
-  send({ type: 'enter', target: targetOf(el, visible), selector: cssSelector(el), label: 'Submit ' + fieldName(el) }, countElements(visible));
+  send({ type: 'enter', target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible), label: 'Submit ' + fieldName(el) }, countElements(visible));
 }
 
 // TUŞ AKSİYONU: metin değil, komut olan tuşlar kaydedilir. Bir alana yazılan metin harf harf
@@ -646,7 +647,7 @@ function onScrollEnd(event) {
 
   const direction = y !== previous.y ? (y > previous.y ? 'down' : 'up') : (x > previous.x ? 'right' : 'left');
   // selector null = sayfanın kendisi kaydırıldı (window.scrollTo); değilse kaydırılan kutu.
-  send({ type: 'scroll', selector: page ? null : cssSelector(box), x, y, label: 'Scroll ' + direction }, screenBefore);
+  send({ type: 'scroll', selector: page ? null : cssSelector(box), ...(!page && locatorFields(box)), x, y, label: 'Scroll ' + direction }, screenBefore);
 }
 
 // PENCERE BOYUTU: state yalnızca ekrana sığan elementlerden oluştuğu için sayfanın görünen
@@ -701,7 +702,7 @@ function recordValue(el) {
   const value = el.type === 'password' && MASK_PASSWORDS ? '******' : realValue;
   const verb = el.tagName === 'SELECT' ? 'Select' : el.type === 'checkbox' || el.type === 'radio' ? 'Check' : 'Fill';
   const visible = interactableElements();
-  send({ type: 'input', target: targetOf(el, visible), selector: cssSelector(el), value, label: verb + ' ' + fieldName(el) }, countElements(visible));
+  send({ type: 'input', target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible), value, label: verb + ' ' + fieldName(el) }, countElements(visible));
 }
 
 function fieldValue(el) {
@@ -906,7 +907,7 @@ function hoverTarget(el) {
 function sendHover(el) {
   const before = lastReported && JSON.parse(lastReported);
   send({
-    type: 'hover', selector: cssSelector(el),
+    type: 'hover', selector: cssSelector(el), ...locatorFields(el),
     label: 'Hover ' + ((isFormField(el) ? fieldName(el) : visibleText(el)) || el.tagName.toLowerCase()),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el) }),
   }, before);
@@ -1012,10 +1013,7 @@ function replayElement(target, selector) {
   return { el, viaSelector: Boolean(target?.index) };
 }
 
-// Element çizilmiş mi (display:none ya da içeriği gizlenmiş bir kutunun içinde değil)?
-function isDrawn(el) {
-  return el.getClientRects().length > 0 && el.checkVisibility?.() !== false;
-}
+// isDrawn (element çizilmiş mi) fingerprint.js > LOCATOR'LAR'dadır.
 
 // GİZLİ CHECKBOX / RADIO: bazı siteler bir menünün ya da arama kutusunun açık / kapalı durumunu
 // ekranda hiç görünmeyen (display:none) bir checkbox'ta tutar (ör. Material for MkDocs: #__search,
@@ -1090,41 +1088,8 @@ function logState(action) {
 // YARDIMCILAR
 // -----------------------------------------------------------------------------
 
-// Elementi sayfada TEKİL olarak bulan bir CSS selector üretir.
-// Öncelik: #id > [data-testid] > [data-test] > [name] > [aria-label] > body'den yol
-// Sıralamanın sebebi: ilk sıradakiler sayfa tasarımı değişse de genelde sabit kalır.
-// Kütüphanenin her açılışta yeniden ürettiği id ve name kullanılmaz (fingerprint.js > isGeneratedId):
-// bir sonraki açılışta o selector hiçbir elementi bulmaz.
-function cssSelector(el) {
-  if (!document.body.contains(el)) return el.tagName.toLowerCase();
-
-  if (stableId(el.id) && isUnique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
-
-  for (const attr of ['data-testid', 'data-test', 'name', 'aria-label']) {
-    const value = el.getAttribute(attr);
-    if (!value || (attr === 'name' && isGeneratedId(value))) continue;
-    const selector = `${el.tagName.toLowerCase()}[${attr}="${value.replace(/"/g, '\\"')}"]`;
-    if (isUnique(selector)) return selector;
-  }
-
-  // Yedek plan: body'den elemana uzanan yol. Ör: "body > div:nth-of-type(2) > button"
-  const parts = [];
-  for (let node = el; node && node !== document.body; node = node.parentElement) {
-    let part = node.tagName.toLowerCase();
-    const sameTagSiblings = [...node.parentElement.children].filter((c) => c.tagName === node.tagName);
-    if (sameTagSiblings.length > 1) part += `:nth-of-type(${sameTagSiblings.indexOf(node) + 1})`;
-    parts.unshift(part);
-  }
-  return ['body', ...parts].join(' > ');
-}
-
-function isUnique(selector) {
-  try {
-    return document.querySelectorAll(selector).length === 1;
-  } catch {
-    return false;
-  }
-}
+// cssSelector (elementi tekil bulan CSS selector) fingerprint.js > LOCATOR'LAR'dadır: locator
+// listesi de onu kullanır.
 
 // Form alanının insan tarafından okunabilir adı: "Username", "Password"...
 function fieldName(el) {
