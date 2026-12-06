@@ -120,7 +120,7 @@ async function runPath(browser, model, edges, index, { timeout, secrets, viewpor
   });
   await context.addInitScript({ content: INIT_SCRIPT });
   const warnings = [];
-  const run = createRun(context, { timeout, secrets, viewport, warn: (text) => warnings.push(text) });
+  const run = createRun(context, { timeout, secrets, viewport, warn: (text) => { if (!warnings.includes(text)) warnings.push(text); } });
   await run.track(await context.newPage());
   const steps = [];
   try {

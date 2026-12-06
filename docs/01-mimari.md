@@ -14,6 +14,7 @@ Bu doküman eklentinin hangi parçalardan oluştuğunu, parçaların birbiriyle 
 - [Edge düzenleme](#edge-düzenleme)
 - [Beklemeler](#beklemeler)
 - [Fareyle üzerine gelme](#fareyle-üzerine-gelme)
+- [Dinamik alanlar](#dinamik-alanlar)
 - [Node birleştirme](#node-birleştirme)
 - [Geri al](#geri-al)
 - [Kayıt hangi sekmede?](#kayıt-hangi-sekmede)
@@ -156,6 +157,10 @@ Parçalar `chrome.runtime.sendMessage` / `chrome.tabs.sendMessage` ile JSON mesa
 | `DOM_TREE` | panel → content | (boş) | Ekrandaki elementler kartı: ekranda görünen elementlerin sade ağacı (`extension/dom-tree.js` cevaplar). Cevap `{ url, title, count, truncated, tree }`; düğümler `{ id, tag, text, key, interactive, children }`. Bkz. [Ekrandaki elementler](#ekrandaki-elementler-dom-ağacı) |
 | `DOM_TREE_HIGHLIGHT` | panel → content | `{ id }` | Son ağaçtaki `id`'li elementi sayfada çerçeveler; `null` çerçeveyi kaldırır. Element artık sayfada yoksa `{ gone: true }` döner, panel ağacı yeniler. |
 | `DOM_TREE_CLICK` | panel → content | `{ id, count, bot }` | Satırın elementinin noktasına tıklar ve kaydeder (`content.js > clickFromPanel`). Cevap `{ label }`; noktada açılır liste varsa `{ choose: { label, options } }` (panel seçenekleri listeler); `{ gone: true }` ya da `{ error }`. |
+| `DOM_TREE_SCOPE` | panel → content | `{ id }` | "Dinamik alan olarak işaretle…": satırın elementinin kapsam adı; kalıcı kimliği yoksa kimliği olan en yakın üst elementinki. Cevap `{ scope, own, inside }` (`own: false`: üst element; `inside`: alandaki etkileşimli element sayısı), `{ scope: null }` ya da `{ gone: true }`. |
+| `REGION_HIGHLIGHT` | panel → content | `{ scope }` | Dinamik alanı kapsam adıyla sayfada çerçeveler (alan listelerinde üzerine gelince); `null` kaldırır. |
+| `SET_REGIONS` | panel → background | `{ nodeId?, next?, regions }` | Dinamik alan listesini yazar: `nodeId` o node'un, `next` oluşturulacak node'un (`nextRegions`), ikisi de yoksa graph genelinin. Geri alınabilir. Cevap `{ notice, mergeable }`: alan yüzünden yeni aynılaşan node çiftleri. Bkz. [Dinamik alanlar](#dinamik-alanlar) |
+| `REFRESH_NODE` | panel → background | `{ nodeId, tabId }` | Node'un `elements`'ını sekmenin canlı ekranından yeniden alır; yalnızca ekran o node'un ekranıysa (URL şablonu ve edge set'i aynı). Kapsam zinciri olmayan eski node'lar için. |
 | `DOM_TREE_CHOOSE` | panel → content | `{ id, index }` | Satırın noktasındaki açılır listede `index`'inci seçeneği seçer ve kaydeder (`content.js > chooseFromPanel`). Cevap `{ label, unchanged? }`, `{ gone: true }` ya da `{ error }`. |
 
 Background her mesaja üç cevaptan biriyle döner:
@@ -428,6 +433,20 @@ Ekran (edge set) değiştiyse ve fare hâlâ tetikleyicinin üzerindeyse `hover`
 
 ---
 
+## Dinamik alanlar
+
+İçeriği veri gibi değişen bir bölge (haber listesi, öneriler) işaretlenirse içindeki elementler state'e girmez: aynı sayfa her içerikle aynı node olur (kural: [03 > Dinamik alanlar](03-state-eslestirme.md#dinamik-alanlar)). Kendiliğinden eklenmez; kullanıcı ekler (`sidepanel/panel.js > DİNAMİK ALANLAR`).
+
+- **Nereden:** Ekrandaki elementler kartında satıra sağ tık > **Dinamik alan olarak işaretle…** (satırın elementi; kalıcı kimliği yoksa kimliği olan en yakın üst element, pencere bunu ve içindeki etkileşimli element sayısını söyler). Ya da node detayındaki **Alanlar** listesi: node'un kaydında geçen kimlikli bölgeler ve içlerindeki element sayısı, satırda **Dinamik yap**; sayfa açık olmasa da çalışır.
+- **Kapsam her seferinde sorulur:** *yalnızca bu node* (varsayılan) ya da *bu graph'ın bütün node'ları*. Bütün graph dikkatli seçilmeli: her sayfada olan bir bölge (Wikipedia'da `div#content`) graph geneli olursa farklı sayfalar aynı node'a düşer. Ağaçtan işaretlerken "bu node" kayıt ekranının node'udur; bekleyen aksiyon varsa (ekran henüz bir node değil) bu ekrandan oluşturulacak node'dur (`nextRegions`, node oluşunca ona yazılır). Ağaç kaydedilmeyen bir sekmedense yalnızca graph geneli seçilebilir.
+- **Birleştirme önerisi:** alan eklenince yalnızca o bölge yüzünden ayrı kalmış node'lar birebir aynı olabilir. Panel bunu söyler ("… aynı oldu, birleştirilsin mi?"); **Birleştir…** birleştirme penceresini o çiftle açar, kendiliğinden birleştirilmez.
+- **Dinamik alanlar kartı:** graph'ın bütün alanları, kapsamlarıyla (graph geneli, node'un adı, oluşturulacak node). Alan listelerinde satırın üzerine gelince bölge sayfada çerçevelenir; ✕ alanı kaldırır. Ekleme ve kaldırma geri alınabilir.
+- **Alandaki elemente aksiyon** kaydedilir ama uyarılır: bekleyen aksiyonlarda ve edge'de ⚠, oynatmada ve runner'da adıma uyarı (`settings.js > dynamicTargetNote`); hedef `region` taşır. İçerik değişince bulunamayabilir.
+- **Eski node:** kapsam zinciri olmadan kaydedilmiş node'un Alanlar listesi boştur. Sayfa o node'un ekranındayken **Ekrandan güncelle** node'un elementlerini canlı ekrandan yeniden alır (`REFRESH_NODE`); ekran farklıysa yazılmaz.
+- **Sınırlar:** iframe ve shadow DOM içindeki bölgeler işaretlenemez; kalıcı kimliği olmayan bölge (yalnızca sınıfı olan `div`) alan olamaz.
+
+---
+
 ## Node birleştirme
 
 Node detayındaki **Birleştir…** butonu, seçili node'u başka bir node ile birleştirir. Tipik kullanım: kullanıcı onay kartında "Hayır, yeni node" demiş, sonra iki node'un aslında aynı durum olduğuna karar vermiş. Birleştirme, o "Evet" kararının sonradan verilmesidir.
@@ -449,7 +468,7 @@ Node detayındaki **Birleştir…** butonu, seçili node'u başka bir node ile b
 
 Yanlışlıkla silinen bir node ya da edge graph'ı bozabilir. Bu yüzden her **silme** geri alınabilir: araç çubuğundaki **Geri al** butonu ya da panele odaklıyken **Ctrl+Z** (Mac'te Cmd+Z).
 
-- **Ne kaydedilir:** node silme (bağlı edge'leriyle birlikte), edge silme, edge'den aksiyon silme ve node birleştirme. Her işlem, kaldırılanı ve eski yerini (listedeki sırasını, birleştirmede taşınan edge'lerin eski uçlarını) `state.undo` yığınına yazar (`background.js > remove()`, `removeAction()`, `mergeNodes()`).
+- **Ne kaydedilir:** node silme (bağlı edge'leriyle birlikte), edge silme, edge'den aksiyon silme, node birleştirme ve dinamik alan değişikliği (oluşturulacak node'a işaretlenen hariç). Her işlem, kaldırılanı ve eski yerini (listedeki sırasını, birleştirmede taşınan edge'lerin eski uçlarını) `state.undo` yığınına yazar (`background.js > remove()`, `removeAction()`, `mergeNodes()`).
 - **Nasıl geri alınır:** Son silme tersine çevrilir (`background.js > undo()`). Node, edge'leri ve eski sıralarıyla döner. Başlangıç ya da şu anki node idiyse, bu rolleri de geri gelir (kullanıcı arada başka bir node seçmediyse). Yığında en fazla 20 silme tutulur.
 - **Neden tüm graph'ın kopyası değil:** Her silmede graph'ın kopyasını almak ekran görüntüleri yüzünden depolamayı hızla şişirirdi. Silinen parçayı ve yerini saklamak yeterli, çünkü geri al hep en son silmeden başlar (LIFO).
 - **Sınırlar:** Sadece silmeler geri alınır (node oluşturma, isim değiştirme geri alınmaz). **Sıfırla** geri alınamaz; bu yüzden iki tıklamayla onaylanır. Son node silinince graph sıfırlanmaz, boş kalır; böylece silme geri alınabilir.
@@ -627,6 +646,7 @@ Panelde "Bekleyen aksiyonlar"ın altındaki **Ekrandaki elementler** kartı, aç
   - **Gerçek fare gibi noktaya:** tıklama satırın elementinin ekrandaki ortasına yapılır ve o noktada en üstte duran elemente gider (hit test; oynatma da noktaya tıklar). Satır bir sarmalayıcıysa (saucedemo'da `div#shopping_cart_container`) içindeki link, saydam bir açılır listenin altındaki yazıysa (sıralamadaki `Name (A to Z)`) liste tıklanır; noktayı bir katman (modal, banner) kapatıyorsa o katman. Kayda, onClick'teki gibi tıklanan yerin etkileşimli atası girer. Çoklu tıklamada her tıklama noktayı yeniden yoklar: sayfa ilk tıklamada butonu yenisiyle değiştirdiyse (React: "Add to cart" → "Remove") sonraki tıklama yenisine gider, gerçek çift tıklamadaki gibi. Bot'ta sayfa arada tepki veremez, tıklamaların hepsi ilk elemente gider.
   - **Açılır liste:** tarayıcı sayfanın açılır listesini (`select`) yalnızca gerçek kullanıcı hareketiyle açar; panelden açılamaz. Tıklanan nokta bir listeyse menü listenin seçeneklerini gösterir (seçili olan işaretli); seçilen sayfada seçilir, sayfaya `input` ve `change` gider ve sayfada seçmekle aynı `input` aksiyonu kaydedilir (`content.js > chooseFromPanel`). Seçenek zaten seçiliyse kaydedilecek bir şey yoktur.
   - **Sınır:** bu olaylar sayfanın kendi ürettiği olay sayılır (`isTrusted: false`). Buna bakan az sayıdaki sayfa (bot korumalı formlar) tıklamayı yok sayabilir; o zaman elemente sayfada tıklayın. Oynatma her zaman gerçek fare olayıyla tıklar. Ayarlar'da Çoklu tıklama kapalıysa çoklu tıklama tek bir `click` olarak kaydedilir.
+- **Dinamik alan olarak işaretle…** (sağ tık menüsünün son satırı): bkz. [Dinamik alanlar](#dinamik-alanlar).
 - **Bu sürümde yok:** satırdan monitör ekleme ve sayfadan seçme (sayfada fareyle gezip elementi ağaçta bulmak; seçme tıklaması kayda ve sayfaya ulaşmamalı).
 
 ---

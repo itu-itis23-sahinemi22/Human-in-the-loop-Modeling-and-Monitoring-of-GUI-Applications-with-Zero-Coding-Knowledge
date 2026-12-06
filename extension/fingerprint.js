@@ -182,12 +182,14 @@ function functionText(el) {
 // Dinamik alan varken (dynamicScopes) alanın DIŞINDAKİ element alanın içindekiler sayılmadan
 // numaralanır: alan büyüyüp küçülse de sırası kaymaz. Hedef bunu outside'da taşır (sayılmayan
 // alanlar); oynatma alanları bilmeden aynı sırayı bulur (targetElement). Alanın içindeki element
-// her zamanki gibi bütün elementler arasında numaralanır (içerik değişince sırası zaten tutmaz).
+// her zamanki gibi bütün elementler arasında numaralanır (içerik değişince sırası zaten tutmaz) ve
+// hedef alanın adını region'da taşır: aksiyon kaydedilir ama uyarılır (panel, oynatma, runner; plan > S8).
 function targetOf(el, visible = interactableElements(), scopes = dynamicScopes) {
   const key = elementKey(el);
-  const outside = scopes.length && !inScopes(el, scopes) ? scopes : null;
+  const region = scopes.length ? scopeChain(el).find((name) => scopes.includes(name)) ?? null : null;
+  const outside = scopes.length && !region ? scopes : null;
   const index = visible.filter((x) => elementKey(x) === key && !(outside && inScopes(x, outside))).indexOf(el);
-  return { key, index: index >= 0 ? index + 1 : null, ...(outside && { outside: [...outside] }) };
+  return { key, index: index >= 0 ? index + 1 : null, ...(outside && { outside: [...outside] }), ...(region && { region }) };
 }
 
 // targetOf'un tersi: hedefin şu anki ekrandaki elementi, yoksa null. Runner aksiyonu

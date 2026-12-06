@@ -160,6 +160,15 @@ function withLocators({ preferred: _old, ...action }, { locators, profile, prefe
 }
 
 
+// Aksiyonun hedefi kayıtta bir dinamik alanın içindeydi (fingerprint.js > targetOf > region): aksiyon
+// kaydedildi ama alanın içeriği değişince tutmayabilir. Panel (bekleyen aksiyonlar, edge detayı), panelde
+// oynatma ve runner aynı uyarıyı yazar. Yoksa null.
+function dynamicTargetNote(action) {
+  const region = action.target?.region;
+  return region ? `"${action.label}": dinamik alandaki (${region}) bir element; alanın içeriği değişince bu aksiyon oynatılamayabilir.` : null;
+}
+
+
 // İsimler: node ve edge adları (background), dışa aktarılan modelin ve dosyasının adı (panel).
 // GraphWalker geleneğinde isimler ileride metot / sınıf adına dönüşür: yalnızca harf ve rakam.
 // "add to cart" -> "AddToCart",  "Giriş yap" -> "GirisYap"
@@ -190,6 +199,7 @@ function normalizeState(state) {
   state.undo ??= [];
   state.scenarios ??= [];
   state.regions ??= [];
+  state.nextRegions ??= [];
   state.pending ??= null;
   state.screen ??= null;
   state.idleSince ??= null;

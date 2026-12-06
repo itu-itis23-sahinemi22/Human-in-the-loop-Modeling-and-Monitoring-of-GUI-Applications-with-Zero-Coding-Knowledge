@@ -7,7 +7,8 @@
 //   - her aksiyondan sonra: content.js sayfa durulunca background'a SCREEN gönderir; aynı mesaj
 //     panele de gelir (chrome.runtime.sendMessage eklentinin bütün sayfalarına gider),
 //   - sekme değişince ve sayfa yüklenince, Yenile'ye basınca.
-// Satıra sağ tık: elemente tıkla / çoklu tıkla (SAĞ TIK MENÜSÜ). Tıklamayı ve kaydı sayfa yapar
+// Satıra sağ tık: elemente tıkla / çoklu tıkla, dinamik alan olarak işaretle (SAĞ TIK MENÜSÜ; alanın
+// kapsamını panel.js > DİNAMİK ALANLAR sorar). Tıklamayı ve kaydı sayfa yapar
 // (content.js > clickFromPanel); bu dosya graph state'ine yazmaz. Oynatmada element bulunamayıp panel
 // sorarken satırda "Bu element" çıkar: soru o elementle cevaplanır (pickTreeElement). panel.js'ten sonra yüklenir, onun
 // $'ını, state'ini, replay'ini ve showMessage'ını kullanır.
@@ -170,7 +171,35 @@ function openTreeMenu(node, event) {
   note.textContent = blocked;
   note.hidden = !blocked;
   treeMenuAt = { x: event.clientX, y: event.clientY };
-  showTreeMenu(head, item('Tıkla', 1), item('Çift tıkla', 2), item('Üçlü tıkla', 3), many, bot, note);
+  showTreeMenu(head, item('Tıkla', 1), item('Çift tıkla', 2), item('Üçlü tıkla', 3), many, bot, note, regionItem(node));
+}
+
+// "Dinamik alan olarak işaretle…": satırın elementi (kalıcı kimliği yoksa kimliği olan en yakın üst
+// elementi) dinamik alan olur; kapsamı panel.js'teki pencere sorar. Kayıt yokken de çalışır (yalnızca
+// "bütün graph" seçilebilir); "bu node" yalnızca ağaç kaydedilen sekmedense.
+function regionItem(node) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('role', 'menuitem');
+  button.className = 'menu-region';
+  button.textContent = 'Dinamik alan olarak işaretle…';
+  const blocked = replay ? 'Oynatma sürerken değiştirilemez.' : state.pending ? 'Önce bekleyen soruyu cevaplayın.' : '';
+  button.disabled = Boolean(blocked);
+  if (blocked) button.title = blocked;
+  button.onclick = () => markTreeRegion(node);
+  return button;
+}
+
+async function markTreeRegion(node) {
+  closeTreeMenu();
+  const response = await treeRequestToPage({ type: 'DOM_TREE_SCOPE', id: node.id });
+  if (!response) return;
+  if (!response.scope) return showMessage({ error: 'Bu element ve üstündekilerin kalıcı bir kimliği (id, data-testid, aria-label) yok: dinamik alan olarak işaretlenemez.' });
+  const notes = [];
+  if (!response.own) notes.push(`Seçilen elementin kalıcı kimliği yok; kimliği olan en yakın üst element işaretlenecek: ${response.scope}.`);
+  notes.push(`İçinde şu an ${response.inside} etkileşimli element var.`);
+  const target = state.tabId === treeTabId ? screenRegionTarget() : null; // panel.js > DİNAMİK ALANLAR
+  openRegionDialog(response.scope, target, notes.join(' '));
 }
 
 // Menünün açıldığı nokta: açılır listenin seçenekleri de aynı yerde açılır.

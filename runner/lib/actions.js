@@ -7,7 +7,7 @@
 // resolveLocators; ilk sırada "bu türün ekrandaki n'incisi"). Bkz. elementOf.
 // =============================================================================
 
-import { urlKey } from './state.js';
+import { dynamicTargetNote, urlKey } from './state.js';
 
 // run: { timeout, secrets, viewport, setViewport(viewport), warn(text), context, pages, page,
 //        track(page), activate(page), forget(page), cdp(page) } (bkz. run.js > createRun)
@@ -149,6 +149,8 @@ async function locateElement(page, action, { timeout, warn }, hidden = false) {
     const found = await resolveElement(page, action);
     if (found?.element) {
       if (found.note) warn(found.note);
+      const dynamic = dynamicTargetNote(action); // kayıtta dinamik alandaki element
+      if (dynamic) warn(dynamic);
       return { element: found.element, position: found.position };
     }
     if (hidden && action.selector && !action.target?.index) {

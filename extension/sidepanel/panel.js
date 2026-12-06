@@ -199,6 +199,8 @@ function render() {
   renderDetails();
   renderBuffer();
   renderUndo();
+  renderRegions();
+  renderRegionMerge();
 }
 
 function renderStatus() {
@@ -454,6 +456,7 @@ function renderDetails() {
   $('details-shot').hidden = !shot;
   if (shot) $('details-shot').src = shot;
   $('details-noshot').hidden = !node || Boolean(shot);
+  renderDetailsRegions(node, readOnly);
   $('details-actions').replaceChildren(...(edge ? (readOnly ? edge.actions.map(actionItem) : editableActionItems(edge)) : []));
   $('details-actions-head').hidden = !edge;
   if (edge) applyActionFilter($('details-actions'), edge.actions, 'details', renderDetails);
@@ -540,6 +543,175 @@ $('merge-options').onchange = () => {
 
 $('btn-merge').onclick = () => openMergeDialog(nodeById(selectedId));
 $('btn-merge-cancel').onclick = () => $('merge-dialog').close();
+
+
+// -----------------------------------------------------------------------------
+// DİNAMİK ALANLAR (plan > D; background.js > DİNAMİK ALANLAR; docs/03 > Dinamik alanlar)
+// -----------------------------------------------------------------------------
+// İçeriği veri gibi değişen bölge (haber listesi): içindeki elementler state'e girmez. Üç yerden eklenir:
+//   - Ekrandaki elementler kartında satıra sağ tık > "Dinamik alan olarak işaretle…" (dom-tree.js)
+//   - node detayındaki Alanlar listesi: node'un kaydındaki kimlikli bölgeler (sayfa gerekmez)
+//   - (6. adım) koşu düşünce öneri
+// Her seferinde kapsam sorulur: yalnızca bu node (varsayılan) ya da graph'ın bütün node'ları. Kayıt ekranı
+// henüz bir node değilse (bekleyen aksiyon var) "bu node" oluşturulacak node'dur. Alan eklenince birebir
+// aynı hale gelen node'lar için birleştirme önerilir (kendiliğinden birleştirilmez).
+let regionAsk = null;   // kapsam penceresi açıkken: { scope, target }
+let regionMerge = null; // önerilen birleştirme: [nodeId, nodeId]
+
+// Kayıt ekranının node'u: bekleyen aksiyon yoksa şu anki node, varsa (ya da henüz node yoksa) bu ekrandan
+// oluşturulacak node. Kayıt yoksa null.
+function screenRegionTarget() {
+  if (state.tabId === null) return null;
+  const current = nodeById(state.currentNodeId);
+  if (current && !state.buffer.length) return { nodeId: current.id, name: `"${current.name}" node'u` };
+  return { next: true, name: 'bu ekrandan oluşturulacak node' };
+}
+
+// target: { nodeId, name } | { next: true, name } | null (yalnızca graph geneli seçilebilir). note: ek bilgi.
+function openRegionDialog(scope, target, note = '') {
+  regionAsk = { scope, target };
+  $('region-dialog-text').textContent = `"${scope}" dinamik alan olsun mu? İçindeki elementler state'e girmez.`;
+  $('region-dialog-note').textContent = note;
+  $('region-dialog-note').hidden = !note;
+  const [nodeChoice, graphChoice] = ['node', 'graph'].map((v) => document.querySelector(`input[name="region-where"][value="${v}"]`));
+  nodeChoice.disabled = !target;
+  nodeChoice.checked = Boolean(target);
+  graphChoice.checked = !target;
+  $('region-where-node').textContent = target ? `Yalnızca ${target.name} (önerilen)` : 'Yalnızca bu node (bu sekme kaydedilen ekran değil)';
+  $('region-dialog').showModal();
+}
+
+$('btn-region-ok').onclick = async () => {
+  const ask = regionAsk;
+  regionAsk = null;
+  $('region-dialog').close();
+  if (!ask) return;
+  const graph = document.querySelector('input[name="region-where"]:checked')?.value === 'graph';
+  await changeRegions(graph ? null : ask.target, (list) => [...list, ask.scope]);
+};
+$('btn-region-cancel').onclick = () => {
+  regionAsk = null;
+  $('region-dialog').close();
+};
+
+// Hedefin şu anki alan listesi (target null: graph geneli)
+function regionListOf(target) {
+  if (target?.next) return state.nextRegions ?? [];
+  if (target?.nodeId) return nodeById(target.nodeId)?.regions ?? [];
+  return state.regions ?? [];
+}
+
+// change(list) yeni listeyi döner. Cevapta yeni aynılaşan node'lar varsa ilk çift önerilir.
+async function changeRegions(target, change) {
+  const response = await send({ type: 'SET_REGIONS', nodeId: target?.nodeId ?? null, next: Boolean(target?.next), regions: change(regionListOf(target)) });
+  regionMerge = response?.mergeable?.[0] ?? null;
+  renderRegionMerge();
+}
+
+function renderRegionMerge() {
+  const nodes = regionMerge?.map(nodeById) ?? [];
+  $('region-merge').hidden = nodes.length !== 2 || !nodes.every(Boolean);
+  if ($('region-merge').hidden) return;
+  $('region-merge-text').textContent = `Dinamik alan eklenince "${nodes[0].name}" ve "${nodes[1].name}" aynı oldu (URL şablonu ve edge set'i). Birleştirilsin mi?`;
+}
+
+// Birleştirme penceresi önerilen çiftle açılır; kullanıcı yine kalacak node'u seçip onaylar.
+$('btn-region-merge').onclick = () => {
+  const [a, b] = regionMerge ?? [];
+  regionMerge = null;
+  renderRegionMerge();
+  if (!nodeById(a)) return;
+  openMergeDialog(nodeById(a));
+  const option = $('merge-options').querySelector(`input[value="${CSS.escape(b)}"]`);
+  if (option && !option.disabled) {
+    option.checked = true;
+    $('merge-options').onchange();
+  }
+};
+$('btn-region-merge-close').onclick = () => {
+  regionMerge = null;
+  renderRegionMerge();
+};
+
+// Alanı sayfada çerçeveler (kayıt sekmesinde, yoksa ağacın sekmesinde); scope null: çerçeve kalkar.
+function highlightRegion(scope) {
+  const tabId = state.tabId ?? treeTabId; // dom-tree.js
+  if (tabId !== null) chrome.tabs.sendMessage(tabId, { type: 'REGION_HIGHLIGHT', scope }, { frameId: 0 }).catch(() => { });
+}
+
+// Alan satırı: ad, yanında açıklama, sağda buton.
+function regionRow(scope, text, button) {
+  const li = document.createElement('li');
+  li.innerHTML = '<code></code> <span class="muted"></span>';
+  li.querySelector('code').textContent = scope;
+  li.querySelector('span').textContent = text;
+  if (button) li.append(button);
+  li.onmouseenter = () => highlightRegion(scope);
+  li.onmouseleave = () => highlightRegion(null);
+  return li;
+}
+
+function regionButton(text, title, onclick) {
+  const button = Object.assign(document.createElement('button'), { type: 'button', textContent: text, title });
+  button.setAttribute('aria-label', title);
+  button.disabled = Boolean(state.pending) || Boolean(replay);
+  button.onclick = onclick;
+  return button;
+}
+
+// Node'un kaydındaki kapsamlar: ad -> içindeki etkileşimli element sayısı (dıştan içe, ilk görülme sırasıyla).
+function nodeScopes(node) {
+  const counts = new Map();
+  for (const entry of node.elements ?? []) {
+    for (const { chain, count } of entry.scopes ?? []) for (const name of chain) counts.set(name, (counts.get(name) ?? 0) + count);
+  }
+  return counts;
+}
+
+function renderDetailsRegions(node, readOnly) {
+  $('details-regions').hidden = !node || readOnly;
+  if (!node || readOnly) return;
+  const scopes = nodeScopes(node);
+  for (const name of regionsOf(state, node)) if (!scopes.has(name)) scopes.set(name, null); // kayıtta yok
+  $('details-regions-list').replaceChildren(...[...scopes].map(([name, count]) => {
+    const text = count === null ? 'kayıtta yok' : `${count} element`;
+    const remove = (target, where) => regionButton('✕', `Dinamik olmaktan çıkar (${where})`,
+      () => changeRegions(target, (list) => list.filter((x) => x !== name)));
+    if (node.regions?.includes(name)) return regionRow(name, `${text} · dinamik (bu node)`, remove({ nodeId: node.id }, 'bu node'));
+    if (state.regions?.includes(name)) return regionRow(name, `${text} · dinamik (bütün graph)`, remove(null, 'bütün graph'));
+    return regionRow(name, text, regionButton('Dinamik yap', 'Bu alanı dinamik yap',
+      () => openRegionDialog(name, { nodeId: node.id, name: `"${node.name}" node'u` })));
+  }));
+  for (const li of $('details-regions-list').children) if (li.textContent.includes('dinamik (')) li.querySelector('span').classList.add('dynamic');
+  // Kapsam bilgisi olmayan node: 4. adımdan önce kaydedilmiş olabilir
+  const empty = !scopes.size;
+  $('details-regions-empty').hidden = !empty;
+  $('details-regions-empty').textContent = 'Bu node\'un kaydında kimlikli bir bölge yok. Node dinamik alanlardan önce kaydedildiyse, '
+    + 'sayfa bu node\'un ekranındayken "Ekrandan güncelle" ile bölgeleri alın.';
+  $('btn-refresh-node').hidden = !empty;
+  $('btn-refresh-node').disabled = Boolean(state.pending) || Boolean(replay);
+}
+
+// Node'un elementleri canlı ekrandan (kayıt sekmesi, yoksa aktif sekme) yeniden alınır (background.js >
+// refreshNodeElements): yalnızca ekran o node'un ekranıysa.
+$('btn-refresh-node').onclick = async () => {
+  let tabId = state.tabId;
+  if (tabId === null) tabId = (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id ?? null;
+  if (tabId === null) return showMessage({ error: 'Açık sekme bulunamadı.' });
+  send({ type: 'REFRESH_NODE', nodeId: selectedId, tabId });
+};
+
+// Dinamik alanlar kartı: graph genelindekiler, node'larınkiler, oluşturulacak node'unkiler.
+function renderRegions() {
+  const rows = [
+    ...(state.regions ?? []).map((scope) => ({ scope, where: 'bütün graph', target: null })),
+    ...state.nodes.flatMap((n) => (n.regions ?? []).map((scope) => ({ scope, where: n.name, target: { nodeId: n.id } }))),
+    ...(state.nextRegions ?? []).map((scope) => ({ scope, where: 'oluşturulacak node', target: { next: true } })),
+  ];
+  $('regions-count').textContent = rows.length || '';
+  $('regions-list').replaceChildren(...rows.map(({ scope, where, target }) => regionRow(scope, where,
+    regionButton('✕', `Dinamik olmaktan çıkar (${where})`, () => changeRegions(target, (list) => list.filter((x) => x !== scope))))));
+}
 $('btn-merge-close').onclick = () => $('merge-dialog').close();
 $('btn-merge-confirm').onclick = () => {
   const keepId = $('merge-keep-options').querySelector('input:checked').value;
@@ -695,6 +867,7 @@ function undoText(entry) {
   if (entry.kind === 'merge') return `"${entry.node.name}" node'unun birleştirilmesini geri al`;
   if (entry.kind === 'wait') return `Bekleme süresinin değişmesini geri al (${seconds(entry.action.ms)})`;
   if (entry.kind === 'bot') return `"${entry.action.label}" için bot işaretinin değişmesini geri al`;
+  if (entry.kind === 'regions') return `Dinamik alan değişikliğini geri al (${entry.nodeId ? `"${nodeById(entry.nodeId)?.name ?? entry.nodeId}"` : 'graph geneli'})`;
   if (entry.kind === 'locators') return `"${entry.action.label}" için seçilen elementi geri al (kayıttaki locator'lar)`;
   return `"${entry.action.label}" aksiyonunun silinmesini geri al`;
 }
@@ -847,6 +1020,13 @@ function actionItem(action) {
   // Hedef state ile aynı düzeyde ("button:Sil #2" = ekrandaki 2. Sil); selector yedek
   const target = action.target?.index ? `${action.target.key} #${action.target.index} · ` : '';
   li.querySelector('code').textContent = target + (action.selector ?? action.url) + (action.type === 'drag' && action.to ? ` → ${action.to.selector}` : '');
+  // Dinamik alandaki elemente aksiyon: kaydedildi ama uyarılır (settings.js > dynamicTargetNote)
+  const dynamic = dynamicTargetNote(action);
+  if (dynamic) {
+    const warn = Object.assign(document.createElement('span'), { className: 'dynamic-target', textContent: '⚠', title: dynamic });
+    warn.setAttribute('aria-label', dynamic);
+    li.querySelector('span').after(warn);
+  }
   return li;
 }
 

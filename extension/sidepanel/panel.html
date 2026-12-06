@@ -108,6 +108,17 @@
     </div>
   </section>
 
+  <!-- DİNAMİK ALAN SONRASI BİRLEŞTİRME ÖNERİSİ (panel.js > DİNAMİK ALANLAR): alan eklenince yalnızca o alan
+       yüzünden ayrı kalmış node'lar birebir aynı olabilir. Kendiliğinden birleştirilmez; "Birleştir…" mevcut
+       birleştirme penceresini açar. -->
+  <section id="region-merge" class="card highlight" hidden>
+    <p id="region-merge-text"></p>
+    <div class="toolbar">
+      <button id="btn-region-merge" class="primary">Birleştir…</button>
+      <button id="btn-region-merge-close">Kapat</button>
+    </div>
+  </section>
+
   <!-- GÖRÜNÜM: "Ana graph" ve her senaryonun graph'ı (ana graph'ın kopyası). Senaryo sekmesi o
        senaryoyu Senaryo kartındaki listede de seçer. Senaryo görünümünde graph salt okunurdur;
        koşular orada da kurulur. -->
@@ -224,6 +235,14 @@
     <label class="field">İsim <input id="details-name" spellcheck="false"></label>
     <img id="details-shot" alt="">
     <p id="details-noshot" class="hint" hidden>Ekran görüntüsü yok: bu node ana graph'tan silinmiş.</p>
+    <!-- ALANLAR (panel.js > DİNAMİK ALANLAR): node'un kaydında geçen kimlikli bölgeler ve içlerindeki
+         etkileşimli element sayısı. "Dinamik yap": içindekiler state'e girmez. Sayfa açık olmasa da çalışır. -->
+    <div id="details-regions" hidden>
+      <div class="list-head"><span class="muted small">Alanlar</span></div>
+      <ul id="details-regions-list" class="regions-list"></ul>
+      <p id="details-regions-empty" class="hint" hidden></p>
+      <button id="btn-refresh-node" hidden>Ekrandan güncelle</button>
+    </div>
     <!-- Edge'in aksiyonları; filtre işaretlenen türleri gizler (panel.js > AKSİYON FİLTRESİ) -->
     <div id="details-actions-head" class="list-head" hidden>
       <span class="muted small">Aksiyonlar</span>
@@ -276,6 +295,34 @@
     </div>
     <ul id="dom-tree-list" class="dom-tree"></ul>
   </details>
+
+  <!-- DİNAMİK ALANLAR (panel.js): graph'ın bütün dinamik alanları, kapsamlarıyla. Üzerine gelince alan
+       kayıt sekmesinde çerçevelenir; ✕ kaldırır (geri alınabilir). -->
+  <details id="regions" class="card">
+    <summary>Dinamik alanlar <span id="regions-count" class="badge"></span></summary>
+    <p class="hint">İçeriği veri gibi değişen bölgeler (haber listesi, öneriler): içlerindeki elementler state'e
+      girmez, aynı sayfa her içerikle aynı node olur. Eklemek için: Ekrandaki elementler kartında satıra sağ tık
+      ya da node detayındaki Alanlar listesi.</p>
+    <ul id="regions-list" class="regions-list"></ul>
+  </details>
+
+  <!-- Dinamik alan işaretlenirken kapsam sorusu (her seferinde; plan > S7) -->
+  <dialog id="region-dialog" class="alert" aria-labelledby="region-dialog-text">
+    <div class="dialog-body">
+      <p id="region-dialog-text"></p>
+      <p id="region-dialog-note" class="hint" hidden></p>
+      <fieldset class="choices">
+        <label><input type="radio" name="region-where" value="node" checked> <span id="region-where-node"></span></label>
+        <label><input type="radio" name="region-where" value="graph"> Bu graph'ın bütün node'ları</label>
+      </fieldset>
+      <p class="hint">Bütün graph dikkatli seçilmeli: her sayfada olan bir bölge (ör. Wikipedia'da <code>div#content</code>)
+        graph geneli olursa farklı sayfalar aynı node'a düşebilir.</p>
+      <div class="toolbar">
+        <button id="btn-region-ok" class="primary">Dinamik yap</button>
+        <button id="btn-region-cancel">Vazgeç</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- KARŞILAŞTIRMA penceresi: onay kartındaki "Karşılaştır" açar. Şu anki sayfa, seçili aday
        node ile görsel olarak karşılaştırılır (compare.js); karar buradan da verilebilir. -->

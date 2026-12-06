@@ -363,6 +363,8 @@ async function locate(replay, action, step, flash = true, hidden = false) {
     if (found.hidden) return found;
     if (!found.missing && !found.covered) {
       if (found.fallback) warnStep(step, found.fallback);
+      const dynamic = dynamicTargetNote(action); // settings.js: dinamik alandaki elemente
+      if (dynamic) warnStep(step, dynamic);
       return found;
     }
     if (Date.now() > deadline) {
