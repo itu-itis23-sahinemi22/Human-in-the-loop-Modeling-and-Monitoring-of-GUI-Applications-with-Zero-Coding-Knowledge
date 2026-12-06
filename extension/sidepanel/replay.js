@@ -43,6 +43,7 @@ function startReplay({ tabId, edges, nodes, settings, secrets, slow, scenario = 
     steps: edges.map((edge) => ({ edgeId: edge.id, name: edge.name, target: edge.target, status: 'pending', warnings: [] })),
     step: -1, action: -1, actionLabel: '',
     attached: new Set(), emulated: new Set(), opened: [], stopped: false, stopReason: null,
+    viewport: null, // oynatmanın kurduğu görünen alan; yeni açılan sekmeye de kurulur (bkz. fitViewport)
     update: () => onUpdate?.(replay),
   };
   replay.stop = (reason = REPLAY_STOPPED) => {
@@ -144,28 +145,49 @@ function compareScreen(node, screen, settings) {
 async function fitStart(replay, start) {
   if (!start?.viewport) return;
   const target = start.viewport;
-  const measure = async () => { await pause(replay, 200); return (await chrome.tabs.sendMessage(replay.tabId, { type: 'GET_FINGERPRINT' }, { frameId: 0 })).viewport; };
-  let now = await measure();
-  if (Math.abs(now.devicePixelRatio - target.devicePixelRatio) > 0.001) {
-    const screenScale = now.devicePixelRatio / await chrome.tabs.getZoom(replay.tabId);
-    await chrome.tabs.setZoom(replay.tabId, target.devicePixelRatio / screenScale);
-    now = await measure();
-  }
-  const zoom = await chrome.tabs.getZoom(replay.tabId);
-  let size = { width: Math.round(target.width * zoom), height: Math.round(target.height * zoom) };
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await cdp(replay, 'Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 0, mobile: false });
-    replay.emulated.add(replay.tabId);
-    now = await measure();
-    if (now.width === target.width && now.height === target.height) break;
-    size = { width: size.width + Math.round((target.width - now.width) * zoom), height: size.height + Math.round((target.height - now.height) * zoom) };
-  }
+  const now = await fitViewport(replay, target);
   const step = replay.steps[0];
   if (now.width !== target.width || now.height !== target.height) {
     step.warnings.push(`Görünen alan tam tutturulamadı: "${start.name}" ${target.width}×${target.height} boyutunda kaydedildi, ulaşılan ${now.width}×${now.height}.`);
   }
   const check = compareScreen(start, await inPage(replay, { op: 'settled' }), replay.settings);
   if (!check.ok) step.warnings.push(`Oynatma başında ekran "${start.name}" node'una uymuyor: koşu doğru sonuç vermeyebilir.`);
+}
+
+// Aktif sekmenin görünen alanını target'a (node'daki biçim: { width, height, devicePixelRatio })
+// getirir (yukarıdaki 1. ve 2. adım) ve oynatmanın görünen alanı olarak saklar: oynatma sırasında
+// açılan sekmeye de aynısı kurulur (openTab; runner her sayfaya run.viewport'u kurar). Ulaşılan
+// görünen alanı döner.
+async function fitViewport(replay, target) {
+  replay.viewport = target;
+  let now = await measureViewport(replay);
+  if (Math.abs(now.devicePixelRatio - target.devicePixelRatio) > 0.001) {
+    const screenScale = now.devicePixelRatio / await chrome.tabs.getZoom(replay.tabId);
+    await chrome.tabs.setZoom(replay.tabId, target.devicePixelRatio / screenScale);
+    now = await measureViewport(replay);
+  }
+  const zoom = await chrome.tabs.getZoom(replay.tabId);
+  let size = { width: Math.round(target.width * zoom), height: Math.round(target.height * zoom) };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await cdp(replay, 'Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 0, mobile: false });
+    replay.emulated.add(replay.tabId);
+    now = await measureViewport(replay);
+    if (now.width === target.width && now.height === target.height) break;
+    size = { width: size.width + Math.round((target.width - now.width) * zoom), height: size.height + Math.round((target.height - now.height) * zoom) };
+  }
+  return now;
+}
+
+// Sayfanın görünen alanı (content.js > GET_FINGERPRINT). Yeni açılmış sekmede content.js henüz
+// yüklenmemiş olabilir: timeout boyunca tekrar sorulur.
+async function measureViewport(replay) {
+  const deadline = Date.now() + REPLAY_TIMEOUT_MS;
+  for (;;) {
+    await pause(replay, 200);
+    const page = await chrome.tabs.sendMessage(replay.tabId, { type: 'GET_FINGERPRINT' }, { frameId: 0 }).catch(() => null);
+    if (page?.viewport) return page.viewport;
+    if (Date.now() > deadline) throw new Error('sayfanın görünen alanı ölçülemedi (sayfaya ulaşılamadı).');
+  }
 }
 
 // BAŞLANGIÇ NODE'UNUN ADRESİNE GİTMEK (uyarı kartındaki "Başlangıç node'una dön"). Sekme adrese
@@ -232,10 +254,12 @@ async function playAction(replay, action, step) {
     case 'history': return history(replay, action);
     case 'reload': return navigate(replay, () => chrome.tabs.reload(replay.tabId));
     case 'resize': return resize(replay, action.viewport);
-    case 'zoom': return chrome.tabs.setZoom(replay.tabId, action.zoom);
+    case 'zoom':
+      if (action.viewport) replay.viewport = action.viewport; // sonra açılan sekme bu boyutta açılsın
+      return chrome.tabs.setZoom(replay.tabId, action.zoom);
     // Ekranı değiştiren bekleme biraz geç sonuçlansa da doğrulamadaki tekrar deneme onu yakalar.
     case 'wait': return pause(replay, action.ms);
-    case 'tab': return tab(replay, action);
+    case 'tab': return tab(replay, action, step);
     case 'select': return selectText(replay, action, step);
     case 'drag': return drag(replay, action, step);
     case 'clipboard': return clipboard(replay, action, step);
@@ -415,6 +439,7 @@ async function navigate(replay, go) {
 async function resize(replay, viewport) {
   await cdp(replay, 'Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 0, mobile: false });
   replay.emulated.add(replay.tabId);
+  replay.viewport = { ...replay.viewport, ...viewport }; // sonra açılan sekme bu boyutta açılsın
 }
 
 
@@ -422,8 +447,8 @@ async function resize(replay, viewport) {
 // SEKMELER (runner/lib/actions.js > SEKMELER ile aynı kural: sekme adresiyle bulunur)
 // -----------------------------------------------------------------------------
 
-async function tab(replay, action) {
-  if (action.operation === 'open') return openTab(replay, action);
+async function tab(replay, action, step) {
+  if (action.operation === 'open') return openTab(replay, action, step);
   if (action.operation === 'switch') {
     if (sameAddress((await chrome.tabs.get(replay.tabId)).url, action.url)) return;
     return activate(replay, await otherTab(replay, action));
@@ -437,7 +462,10 @@ async function tab(replay, action) {
 
 // Sayfanın açtığı sekme önceki aksiyonla açılmıştır (henüz oynatmaya katılmamış, açılan ilk
 // sekme). Kullanıcının açtığı sekme yenidir; kayıttaki adrese gidilir.
-async function openTab(replay, { by, url, label }) {
+// Yeni sekme de oynatmanın görünen alanına getirilir (fitViewport): getirilmezse pencerenin kendi
+// boyutunda açılır; kayıttan farklıdır (oynatmada üstte hata ayıklama çubuğu durur, yan panel
+// kapalı olabilir) ve ekrana sığan elementler değişir, adım doğrulamada kalır.
+async function openTab(replay, { by, url, label }, step) {
   let id;
   if (by === 'page') {
     const deadline = Date.now() + REPLAY_TIMEOUT_MS;
@@ -450,6 +478,12 @@ async function openTab(replay, { by, url, label }) {
   }
   await activate(replay, id);
   await loaded(replay);
+  const target = replay.viewport;
+  if (!target) return;
+  const now = await fitViewport(replay, target);
+  if (now.width !== target.width || now.height !== target.height) {
+    warnStep(step, `"${label}": görünen alan yeni sekmede tam tutturulamadı: ${target.width}×${target.height} olmalıydı, ulaşılan ${now.width}×${now.height}.`);
+  }
 }
 
 async function activate(replay, id) {
