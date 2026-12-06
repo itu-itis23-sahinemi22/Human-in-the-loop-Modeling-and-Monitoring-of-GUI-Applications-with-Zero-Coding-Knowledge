@@ -2121,7 +2121,9 @@ function markReplayCandidate(id) {
 }
 
 function renderReplayAsk() {
-  const question = replay && replayAsk?.question;
+  const asked = replay && replayAsk?.question;
+  renderReplayRegion(asked?.kind === 'region' ? asked : null);
+  const question = asked?.kind === 'region' ? null : asked;
   $('replay-ask').hidden = !question;
   $('dom-tree-list').classList.toggle('picking', Boolean(question)); // satırlarda "Bu element"
   if (!question) {
@@ -2133,6 +2135,8 @@ function renderReplayAsk() {
     ? `"${label}" elementi bulunamadı. Şuna tıklayalım mı?`
     : `"${label}" elementi bulunamadı ve ekranda ona benzeyen bir element yok. Ekran beklenen ekran olmayabilir (önceki aksiyon başka bir yere götürmüş olabilir).`;
   $('replay-ask-tried').textContent = `Denenenler (eşleşme sayısı): ${tried ?? 'yok'}`;
+  $('replay-ask-note').textContent = question.note ?? '';
+  $('replay-ask-note').hidden = !question.note;
   $('replay-ask-picking').hidden = !replayAsk.picking;
   $('btn-replay-ask-use').hidden = !candidates.length;
   if (shownAsk === question) return;
@@ -2181,6 +2185,36 @@ $('btn-replay-ask-point').onclick = async () => {
 };
 $('btn-replay-ask-point-cancel').onclick = () => sendToReplayTab({ op: 'pickPoint', cancel: true });
 
+// ALAN ÖNERİSİ (replay.js > askRegion; plan > E): edge'in sonunda ekran tutmadı, fark bir bölgenin içinde.
+// Kart bölgeyi söyler ve sayfada çerçeveler; kapsam (bu node / bütün graph) yine sorulur, varsayılan bu node.
+// Cevap: { choice: 'region', where } | { choice: 'no' } | { choice: 'stop' }.
+let shownRegion = null; // kartı çizilen soru (yeniden çizimde kullanıcının seçimi sıfırlanmasın)
+
+function renderReplayRegion(question) {
+  $('replay-region').hidden = !question;
+  if (!question || shownRegion === question) {
+    if (!question) shownRegion = null;
+    return;
+  }
+  shownRegion = question;
+  $('replay-region-text').textContent = `"${question.node}" ekranı tutmadı. ${question.text}`;
+  $('replay-region-fallbacks').textContent = question.fallbacks.length
+    ? `Not: bu edge'de ${question.fallbacks.map((l) => `"${l}"`).join(', ')} yedek locator'la bulundu; fark yanlış elemente tıklanmasından da olabilir.`
+    : '';
+  $('replay-region-fallbacks').hidden = !question.fallbacks.length;
+  $('replay-region-node').textContent = `Yalnızca "${question.node}" node'u (önerilen)`;
+  document.querySelector('input[name="replay-region-where"][value="node"]').checked = true;
+  $('replay-region').scrollIntoView({ block: 'nearest' });
+  // Bölge sayfada çerçevelenir (sayfadaki dom-tree.js > REGION_HIGHLIGHT); birden fazlaysa ilki
+  if (replay) chrome.tabs.sendMessage(replay.tabId, { type: 'REGION_HIGHLIGHT', scope: question.scopes[0] }, { frameId: 0 }).catch(() => { });
+}
+
+$('btn-replay-region-yes').onclick = () => answerReplay({
+  choice: 'region', where: document.querySelector('input[name="replay-region-where"]:checked')?.value === 'graph' ? 'graph' : 'node',
+});
+$('btn-replay-region-no').onclick = () => answerReplay({ choice: 'no' });
+$('btn-replay-region-stop').onclick = () => answerReplay({ choice: 'stop' });
+
 function replayStatusText(shown, running) {
   const total = shown.steps.length;
   const passed = shown.steps.filter((s) => s.status === 'passed').length;
@@ -2218,6 +2252,8 @@ function mismatchLines(m, node) {
     ...m.diff.slice(0, LIMIT).map(({ key, expected, actual }) => `${key}: beklenen ${expected}, ekranda ${actual}`),
     ...(m.diff.length > LIMIT ? [`(+${m.diff.length - LIMIT} tür daha)`] : []),
     ...(viewport ? [`Görünen alan: "${node.name}" ${viewportText(node.viewport)} boyutunda kaydedildi, ekran ${viewportText(m.screen.viewport)}`] : []),
+    ...(m.suggestion ? [`Öneri: ${m.suggestion.text}`] : []),
+    ...(m.fallbacks?.length ? [`Bu edge'de ${m.fallbacks.map((l) => `"${l}"`).join(', ')} yedek locator'la bulundu: yanlış elemente tıklanmış olabilir. Aksiyonu edge düzenlemeden kontrol edin.`] : []),
   ];
 }
 
@@ -2515,10 +2551,13 @@ async function runReplay(tab, edges) {
   await send({ type: 'REPLAY', active: false, endNodeId: result.endNodeId, tabId: result.tabId });
   // Soruyla düzeltilen aksiyonlar ana graph'a yazıldı; senaryonun kopyası ana graph'tan yenilenir
   // (kopya ile ana graph'ın farkı yalnızca monitörler olsun; "Ana graph'tan yenile" gibi).
-  if (result.fixes.length) await persistScenario({ copy: true });
+  // Öneriyle eklenen dinamik alanlar da (replay.js > askRegion) ana graph'ta.
+  if (result.fixes.length || result.regions.length) await persistScenario({ copy: true });
   const broken = result.steps.find((s) => s.status === 'failed' || s.status === 'stopped');
   const end = nodeById(result.endNodeId);
-  const fixed = result.fixes.length ? ` Seçtiğiniz ${result.fixes.length} element ana graph'a yazıldı, senaryonun kopyası yenilendi.` : '';
+  const fixed = (result.fixes.length ? ` Seçtiğiniz ${result.fixes.length} element ana graph'a yazıldı.` : '')
+    + (result.regions.length ? ` Eklenen dinamik alanlar (${result.regions.flatMap((r) => r.scopes).join(', ')}) ana graph'a yazıldı.` : '')
+    + (result.fixes.length || result.regions.length ? ' Senaryonun kopyası yenilendi.' : '');
   showMessage(broken
     ? { error: `Koşu ${broken.status === 'stopped' ? 'durduruldu' : `"${broken.name}" adımında kaldı`}. Kayda devam etmek için bulunduğunuz ekranın node'unu seçip "Buradan devam et"e basın.${fixed}` }
     : { notice: `Koşu geçti: ${result.steps.length}/${result.steps.length} edge. Kayıt "${end?.name}" node'undan sürüyor.${fixed}` });

@@ -56,6 +56,7 @@ function failureLines(step) {
     ...(m.url !== m.expectedUrl ? [`URL şablonu: beklenen ${m.expectedUrl}, ekranda ${m.url}`] : []),
     ...m.diff.map(({ key, expected, actual }) => `${key}: beklenen ${expected}, ekranda ${actual}`),
     ...(m.viewport !== m.expectedViewport ? [`Görünen alan: kayıtta ${m.expectedViewport}, ekranda ${m.viewport}`] : []),
+    ...(m.suggestion ? [`Öneri: ${m.suggestion.text}`] : []),
     ...trail,
   ];
 }
@@ -126,6 +127,7 @@ function failureSection(step, model, dir) {
 ${step.mismatch && step.mismatch.url !== step.mismatch.expectedUrl ? `<p>URL şablonu: beklenen <code>${esc(step.mismatch.expectedUrl)}</code>, ekranda <code>${esc(step.mismatch.url)}</code></p>` : ''}
 ${diff.length ? `<table class="diff"><thead><tr><th>Tür</th><th>Beklenen</th><th>Ekranda</th></tr></thead><tbody>${diff.map((d) => `<tr><td><code>${esc(d.key)}</code></td><td>${d.expected}</td><td>${d.actual}</td></tr>`).join('')}</tbody></table>` : ''}
 ${step.mismatch && step.mismatch.viewport !== step.mismatch.expectedViewport ? `<p class="warn">Görünen alan: kayıtta ${esc(step.mismatch.expectedViewport)}, ekranda ${esc(step.mismatch.viewport)}</p>` : ''}
+${step.mismatch?.suggestion ? `<p class="warn">Öneri: ${esc(step.mismatch.suggestion.text)}</p>` : ''}
 ${step.trail?.length ? `<pre class="trail">${esc(trailLines(step).join('\n'))}</pre>` : ''}
 <div class="shots">
 ${expected ? `<figure><img id="${id}-e" src="${expected}" alt=""><figcaption>Beklenen: ${esc(step.target)} (kayıttaki ekran)</figcaption></figure>` : ''}

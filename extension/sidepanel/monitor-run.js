@@ -242,15 +242,17 @@ verify = async (replay, node) => {
   if (!step) return verifyWithoutMonitors(replay, node);
   run.entered = true;
   const started = Date.now();
+  const waited = replay.waited ?? 0; // dinamik alan sorusunun cevabını beklemek sayılmaz (replay.js > askRegion)
+  const arrival = () => Date.now() - started - ((replay.waited ?? 0) - waited);
   let result;
   try {
     result = await verifyWithoutMonitors(replay, node);
   } catch (error) {
-    step.timing.arrival = Date.now() - started;
+    step.timing.arrival = arrival();
     await stepBroke(run, replay, step);
     throw error;
   }
-  step.timing.arrival = Date.now() - started;
+  step.timing.arrival = arrival();
   if (!replay.stopped) {
     try {
       await checkStepMonitors(run, replay, step, result);

@@ -34,16 +34,19 @@ const REPLAY_STOPPED = 'Oynatma durduruldu.';
 // ondan alınır). Oynatma buradan yalnızca graph geneli dinamik alanları okur (graph.regions; ekran
 // karşılaştırması). replay.scenario'da durur, oynatmaya bağlanan kod (ör. senaryoya özel monitörler)
 // hangi senaryonun hangi graph'ının oynatıldığını buradan okur.
-// ask(question): element bulunamayınca kullanıcıya sorar (bkz. SORU); { choice: 'candidate', id } |
-// { choice: 'element', fields } | { choice: 'point', x, y } | { choice: 'skip' } | { choice: 'stop' }
-// ile çözülen bir Promise döner. Verilmezse sorulmaz, adım düşer.
+// ask(question): kullanıcıya sorar, cevapla çözülen bir Promise döner. Verilmezse sorulmaz, adım düşer.
+//   - element bulunamadı (bkz. SORU): { choice: 'candidate', id } | { choice: 'element', fields } |
+//     { choice: 'point', x, y } | { choice: 'skip' } | { choice: 'stop' }
+//   - question.kind === 'region': doğrulama düştü, fark bir bölgenin içinde (bkz. ALAN ÖNERİSİ):
+//     { choice: 'region', where: 'node' | 'graph' } | { choice: 'no' } | { choice: 'stop' }
 // Döner: { stop(), done } ve done şuna çözülür:
 //   { status: passed | failed | stopped, endNodeId, tabId, steps: [{ edgeId, name, target,
 //     status: pending | running | passed | failed | stopped | skipped, error?, mismatch?,
-//     warnings, duration }], fixes: [{ edgeId, index, label }] (soruyla düzeltilen aksiyonlar) }
+//     warnings, duration }], fixes: [{ edgeId, index, label }] (soruyla düzeltilen aksiyonlar),
+//     regions: [{ nodeId, scopes }] (öneriyle eklenen dinamik alanlar; nodeId null: graph geneli) }
 function startReplay({ tabId, edges, nodes, settings, secrets, slow, scenario = null, ask = null, onUpdate }) {
   const replay = {
-    tabId, tabs: [tabId], settings, secrets, slow, scenario, ask, edges, question: null, fixes: [],
+    tabId, tabs: [tabId], settings, secrets, slow, scenario, ask, edges, nodes, question: null, fixes: [], regions: [],
     steps: edges.map((edge) => ({ edgeId: edge.id, name: edge.name, target: edge.target, status: 'pending', warnings: [] })),
     step: -1, action: -1, actionLabel: '',
     attached: new Set(), emulated: new Set(), opened: [], stopped: false, stopReason: null,
@@ -96,7 +99,7 @@ async function playRun(replay, edges, nodes) {
         Object.assign(replay, { action: -1, actionLabel: '' });
         replay.update();
         const verdict = await verify(replay, nodes.get(edge.target));
-        if (!verdict.ok) step.mismatch = verdict;
+        if (!verdict.ok) step.mismatch = { ...verdict, fallbacks: step.fallbacks ?? [] };
       } catch (error) {
         step.error = replay.stopped ? replay.stopReason : error.message;
       }
@@ -127,6 +130,7 @@ async function playRun(replay, edges, nodes) {
     tabId: replay.tabId,
     steps: replay.steps,
     fixes: replay.fixes,
+    regions: replay.regions,
   };
 }
 
@@ -362,7 +366,11 @@ async function locate(replay, action, step, flash = true, hidden = false) {
     const found = await inPage(replay, { op: 'locate', ...ref(action), highlight: flash && replay.slow ? REPLAY_FLASH_MS : 0, hidden });
     if (found.hidden) return found;
     if (!found.missing && !found.covered) {
-      if (found.fallback) warnStep(step, found.fallback);
+      if (found.fallback) {
+        warnStep(step, found.fallback);
+        // Doğrulama düşerse "yanlış elemente tıklamış olabiliriz" notu için (bkz. ALAN ÖNERİSİ)
+        step.fallbacks = [...new Set([...(step.fallbacks ?? []), action.label])];
+      }
       const dynamic = dynamicTargetNote(action); // settings.js: dinamik alandaki elemente
       if (dynamic) warnStep(step, dynamic);
       return found;
@@ -393,7 +401,7 @@ async function locate(replay, action, step, flash = true, hidden = false) {
 // Cevap beklenirken oynatma durdurulursa (Durdur, hata ayıklama çubuğunda "İptal") soru kapanır.
 async function askElement(replay, action, step, tried) {
   const { candidates } = await inPage(replay, { op: 'candidates', ...ref(action), profile: action.profile });
-  replay.question = { label: action.label, tried, candidates };
+  replay.question = { label: action.label, tried, candidates, note: await scopeNote(replay, action) };
   replay.update();
   let answer;
   try {
@@ -439,6 +447,71 @@ async function askElement(replay, action, step, tried) {
     : answer.choice === 'point'
       ? `"${action.label}": element bulunamadı; gösterdiğiniz nokta kaydedildi, aksiyon bundan sonra önce bu noktayla (koordinatla) oynatılır.`
       : `"${action.label}": element bulunamadı; seçtiğiniz element kullanıldı ve aksiyonun locator'ları güncellendi.`);
+}
+
+// Sorudaki not (plan > E.4): elementin kayıttaki kapsamlarından (profile.scopes) birinde, edge'in çıktığı
+// node'un kaydına göre sayılar değiştiyse o bölge dinamik olabilir (element bu yüzden bulunamamış olabilir).
+// Yoksa null.
+async function scopeNote(replay, action) {
+  const source = replay.nodes.get(replay.edges[replay.step]?.source);
+  const scopes = action.profile?.scopes ?? [];
+  if (!source?.elements || !scopes.length) return null;
+  const regions = regionsOf({ regions: replay.scenario?.graph?.regions }, source);
+  const screen = await inPage(replay, { op: 'settled' });
+  // İçten dışa: değişen en içteki bölge
+  for (const scope of [...scopes].reverse().filter((s) => !regions.includes(s))) {
+    const changes = insideChanges(source.elements, screen.elements, replay.settings, [scope], regions); // settings.js
+    if (changes.length) return `${regionSuggestionText({ scopes: [scope], changes })} (Ekrandaki elementler kartında sağ tık.)`;
+  }
+  return null;
+}
+
+// ALAN ÖNERİSİ (plan > E): edge'in sonunda varılan ekran beklenen node'la tutmadı, ama URL şablonu aynı ve
+// fark kimlikli bir bölgenin içinde toplanmış (settings.js > regionSuggestion). Oynatma durur, panel sorar:
+// "Burası dinamik olabilir, dinamik alan olarak kaydedeyim mi?" (bölge sayfada çerçevelenir). Evet: alan
+// kapsamıyla (bu node / bütün graph) ana graph'a eklenir (SET_REGIONS, add; geri alınabilir) ve oynatılan
+// kopyaya da; doğrulama tekrarlanır, geçerse koşu sürer. Hayır: adım bugünkü gibi düşer, öneri sonuçta kalır.
+// Döner: yeni doğrulama sonucu (düşerse suggestion'lı).
+async function askRegion(replay, node, verdict, step) {
+  if (verdict.url !== verdict.expectedUrl || !node?.elements) return verdict;
+  const graph = replay.scenario?.graph;
+  const regions = regionsOf({ regions: graph?.regions }, node);
+  const suggestion = regionSuggestion(node.elements, verdict.screen.elements, replay.settings, regions);
+  if (!suggestion) return verdict;
+  const failed = { ...verdict, suggestion: { ...suggestion, text: regionSuggestionText(suggestion) } };
+  if (!replay.ask) return failed;
+  replay.question = { kind: 'region', node: node.name, ...failed.suggestion, fallbacks: step.fallbacks ?? [] };
+  replay.update();
+  let answer;
+  const asked = Date.now();
+  try {
+    answer = await Promise.race([replay.ask(replay.question), untilStopped(replay)]);
+  } finally {
+    replay.waited = (replay.waited ?? 0) + Date.now() - asked; // cevap beklemesi süre monitörlerine sayılmaz
+    replay.question = null;
+    chrome.tabs.sendMessage(replay.tabId, { type: 'REGION_HIGHLIGHT', scope: null }, { frameId: 0 }).catch(() => { });
+    replay.update();
+  }
+  checkStopped(replay);
+  if (answer?.choice === 'stop') {
+    replay.stop(`Oynatma durduruldu: "${node.name}" ekranı tutmadı.`);
+    checkStopped(replay);
+  }
+  if (answer?.choice !== 'region') return failed;
+  const toGraph = answer.where === 'graph';
+  const saved = await chrome.runtime.sendMessage({ type: 'SET_REGIONS', nodeId: toGraph ? null : node.id, add: true, regions: suggestion.scopes })
+    .catch((error) => ({ error: error.message }));
+  // Oynatılan kopya (koşu bu alanlarla sürer; bitince kopya ana graph'tan yenilenir)
+  const add = (list) => [...new Set([...(list ?? []), ...suggestion.scopes])];
+  if (toGraph && graph) graph.regions = add(graph.regions);
+  else node.regions = add(node.regions);
+  replay.regions.push({ nodeId: toGraph ? null : node.id, scopes: suggestion.scopes });
+  const where = toGraph ? "graph'ın bütün node'ları" : `"${node.name}" node'u`;
+  warnStep(step, saved?.error
+    ? `Dinamik alan (${suggestion.scopes.join(', ')}) bu oynatmada kullanıldı, ama ana graph'a yazılamadı (${saved.error}).`
+    : `Dinamik alan eklendi (${where}): ${suggestion.scopes.join(', ')}; doğrulama alan düşülerek tekrarlandı.`);
+  const again = await verifyScreen(replay, node);
+  return again.ok ? again : { ...again, suggestion: failed.suggestion };
 }
 
 // Kullanıcının ekranda gösterdiği nokta (sorunun "Ekranda göster" seçeneği; önerilmez): 'point' locator'ı
@@ -836,8 +909,15 @@ async function afterAction(replay) {
   if (replay.slow) await pause(replay, REPLAY_PAUSE_MS);
 }
 
-// Varılan ekran beklenen node mu? Sayfa geç yüklenebilir: eşleşene kadar timeout boyunca.
+// Varılan ekran beklenen node mu? Tutmazsa ve fark bir bölgenin içindeyse sorulur (askRegion); monitörler
+// (monitor-run.js, verify'ı sarmalar) sorudan sonraki sonuca bakar.
 async function verify(replay, node) {
+  const result = await verifyScreen(replay, node);
+  return result.ok ? result : askRegion(replay, node, result, replay.steps[replay.step]);
+}
+
+// Sayfa geç yüklenebilir: eşleşene kadar timeout boyunca.
+async function verifyScreen(replay, node) {
   const deadline = Date.now() + REPLAY_TIMEOUT_MS;
   for (;;) {
     const screen = await inPage(replay, { op: 'settled' });

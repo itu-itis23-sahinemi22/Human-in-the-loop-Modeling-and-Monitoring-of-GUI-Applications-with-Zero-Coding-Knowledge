@@ -21,7 +21,7 @@ import { verifyState } from './lib/oracle.js';
 import { INIT_SCRIPT, screenOf, setViewport } from './lib/page.js';
 import { trailLines, writeReports } from './lib/report.js';
 import { coverageOf, graphOf, loadInput } from './lib/scenario.js';
-import { diffCounts, regionsOf, stateCounts, urlKey } from './lib/state.js';
+import { diffCounts, regionsOf, regionSuggestion, regionSuggestionText, stateCounts, urlKey } from './lib/state.js';
 
 const USAGE = `Kullanım:
   node run.js <senaryo.json> [seçenekler]
@@ -141,8 +141,9 @@ async function runPath(browser, model, edges, index, { timeout, secrets, viewpor
         if (broken) {
           step.error = `Aksiyon ${broken.index + 1}/${edge.actions.length} ("${broken.action.label}") oynatılamadı: ${broken.error.message.split('\n')[0]}`;
         } else {
-          const verdict = await verifyState(run.page, target, model.settings, { timeout, regions: regionsOf(model, target) });
-          if (!verdict.ok) step.mismatch = mismatchOf(verdict, target);
+          const regions = regionsOf(model, target);
+          const verdict = await verifyState(run.page, target, model.settings, { timeout, regions });
+          if (!verdict.ok) step.mismatch = mismatchOf(verdict, target, model.settings, regions);
         }
       } catch (error) {
         step.error = error.message.split('\n')[0];
@@ -167,9 +168,15 @@ async function runPath(browser, model, edges, index, { timeout, secrets, viewpor
   return { index, startedAt: startedAt.toISOString(), duration: Date.now() - startedAt, status: steps.some((s) => s.status === 'failed') ? 'failed' : 'passed', steps };
 }
 
-function mismatchOf(verdict, vertex) {
+// suggestion: fark kimlikli bir bölgenin içindeyse o bölge (settings.js > regionSuggestion; plan > E). Runner
+// sormaz, raporda önerir; alanı panelde işaretleyip modeli yeniden dışa aktarmak kullanıcıya kalır.
+function mismatchOf(verdict, vertex, settings, regions) {
   const viewport = viewportText(verdict.screen.viewport);
-  return { url: verdict.url, expectedUrl: vertex.urlKey, diff: verdict.diff, viewport, expectedViewport: vertex.viewport ? viewportText(vertex.viewport) : viewport };
+  const suggestion = verdict.url === vertex.urlKey ? regionSuggestion(vertex.elements, verdict.screen.elements, settings, regions) : null;
+  return {
+    url: verdict.url, expectedUrl: vertex.urlKey, diff: verdict.diff, viewport, expectedViewport: vertex.viewport ? viewportText(vertex.viewport) : viewport,
+    ...(suggestion && { suggestion: { ...suggestion, text: regionSuggestionText(suggestion) } }),
+  };
 }
 
 // Başarısız adımın ekran görüntüsü (rapora gömülür). Sayfa kapanmışsa alınamaz.
@@ -300,6 +307,7 @@ function printMismatch({ target, mismatch: m }) {
   for (const { key, expected, actual } of m.diff.slice(0, LIMIT)) console.log(`      ${key}: beklenen ${expected}, ekranda ${actual}`);
   if (m.diff.length > LIMIT) console.log(`      (+${m.diff.length - LIMIT} tür daha)`);
   if (m.viewport !== m.expectedViewport) console.log(`      Görünen alan: kayıtta ${m.expectedViewport}, ekranda ${m.viewport}`);
+  if (m.suggestion) console.log(`      Öneri: ${m.suggestion.text}`);
 }
 
 function seconds(ms) {

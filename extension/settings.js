@@ -126,6 +126,60 @@ function regionsOf(graph, node) {
   return [...new Set([...(graph?.regions ?? []), ...(node?.regions ?? [])])];
 }
 
+// KOŞU DÜŞÜNCE ALAN ÖNERİSİ (plan > E): varılan ekran beklenen node'la tutmadı (URL şablonu aynı, sayılar
+// farklı). Fark, kimlikli bir bölgenin (kapsam adı) içinde toplanmışsa o bölge dinamik olabilir: bölge iki
+// taraftan da düşülünce sayılar aynı oluyorsa aday olur. Önce tek bölge denenir, olmazsa iki bölge (fark iki
+// yere dağılmış). Birden fazla aday varsa en küçüğü (en az element içeren; iç içe bölgelerde en içteki)
+// önerilir. Kapsam zinciri olmayan (dinamik alanlardan önce kaydedilmiş) node'da öneri çıkmaz.
+// regions: zaten düşülen alanlar. Döner: { scopes, changes: [{ key, expected, actual }] } ya da null.
+// Panel (sidepanel/replay.js > askRegion) ve runner (run.js > mismatchOf) aynı kuralı kullanır.
+const REGION_SUGGESTION_MAX_SCOPES = 40; // ikili deneme bu kadar bölgeyle sınırlı (40 → 780 çift)
+
+function regionSuggestion(expectedElements, actualElements, settings, regions = []) {
+  const counts = (elements, extra = []) => stateCounts(elements, settings, [...regions, ...extra]);
+  const expected = counts(expectedElements);
+  const actual = counts(actualElements);
+  if (!expected || !actual || sameCounts(expected, actual)) return null;
+  const names = new Set();
+  for (const list of [expectedElements, actualElements]) {
+    for (const { scopes } of list) for (const { chain } of scopes ?? []) for (const name of chain) if (!regions.includes(name)) names.add(name);
+  }
+  const explains = (extra) => sameCounts(counts(expectedElements, extra), counts(actualElements, extra));
+  // Bölgelerdeki element sayısı (iki tarafın toplamı): küçük olan önerilir
+  const size = (extra) => [expectedElements, actualElements]
+    .reduce((sum, elements) => sum + countTotal(counts(elements)) - countTotal(counts(elements, extra)), 0);
+  let found = [...names].filter((name) => explains([name])).map((name) => [name]);
+  if (!found.length) {
+    const list = [...names].slice(0, REGION_SUGGESTION_MAX_SCOPES);
+    found = list.flatMap((a, i) => list.slice(i + 1).map((b) => [a, b])).filter(explains);
+  }
+  if (!found.length) return null;
+  const [scopes] = found.sort((a, b) => size(a) - size(b));
+  return { scopes, changes: insideChanges(expectedElements, actualElements, settings, scopes, regions) };
+}
+
+// Bölgelerin içindeki sayıların farkı (kayıtta → ekranda): her iki tarafta bölge düşülmeden ve düşülerek
+// sayılır, aradaki fark bölgenin içidir. Soruda "link 5 → 3" gibi gösterilir.
+function insideChanges(expectedElements, actualElements, settings, scopes, regions = []) {
+  const inside = (elements) => {
+    const all = stateCounts(elements, settings, regions);
+    const outside = stateCounts(elements, settings, [...regions, ...scopes]);
+    return new Map([...all].map(([key, n]) => [key, n - (outside.get(key) ?? 0)]).filter(([, n]) => n > 0));
+  };
+  return diffCounts(inside(expectedElements), inside(actualElements)).map(({ key, a, b }) => ({ key, expected: a, actual: b }));
+}
+
+function countTotal(counts) {
+  return [...counts.values()].reduce((sum, n) => sum + n, 0);
+}
+
+// Önerinin metni (panel kartı, oynatma sonucu, runner raporu).
+function regionSuggestionText({ scopes, changes }) {
+  const where = scopes.map((s) => `"${s}"`).join(' ve ');
+  const what = changes.map(({ key, expected, actual }) => `${key} ${expected} → ${actual}`).join(', ');
+  return `Fark ${where} içinde (${what}). Burası dinamik olabilir: içeriği veri gibi değişiyorsa dinamik alan olarak işaretleyin.`;
+}
+
 // İki sayılı küme birebir aynı mı? (aynı anahtarlar, aynı sayılar)
 function sameCounts(a, b) {
   return a !== null && b !== null && a.size === b.size && [...a].every(([key, n]) => b.get(key) === n);

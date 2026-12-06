@@ -206,6 +206,7 @@
         <div id="replay-ask" class="card highlight" hidden>
           <p id="replay-ask-text"></p>
           <p id="replay-ask-tried" class="small"></p>
+          <p id="replay-ask-note" class="small warn-text" hidden></p>
           <ul id="replay-ask-options" class="ask-options"></ul>
           <p class="small">Aradığınız element listede yoksa: <button id="btn-replay-ask-tree" class="link">Ekrandaki elementlerden seçin</button>
             (satırdaki <b>Bu element</b>) ya da <button id="btn-replay-ask-point" class="link">ekranda tıklanacak yeri gösterin</button>
@@ -216,6 +217,22 @@
             <button id="btn-replay-ask-use" class="primary">Seçilenle devam et</button>
             <button id="btn-replay-ask-skip">Aksiyonu atla</button>
             <button id="btn-replay-ask-stop" class="danger">Durdur</button>
+          </div>
+        </div>
+        <!-- Oynatma sırasında: edge'in sonunda ekran beklenen node'la tutmadı, fark kimlikli bir bölgenin
+             içinde (replay.js > askRegion; plan > E). Bölge sayfada çerçevelenir. "Dinamik yap": alan seçilen
+             kapsamla eklenir, doğrulama tekrarlanır, geçerse koşu sürer. "Hayır": adım düşer. -->
+        <div id="replay-region" class="card highlight" hidden>
+          <p id="replay-region-text"></p>
+          <p id="replay-region-fallbacks" class="small warn-text" hidden></p>
+          <fieldset class="choices">
+            <label><input type="radio" name="replay-region-where" value="node" checked> <span id="replay-region-node"></span></label>
+            <label><input type="radio" name="replay-region-where" value="graph"> Bu graph'ın bütün node'ları</label>
+          </fieldset>
+          <div class="toolbar">
+            <button id="btn-replay-region-yes" class="primary">Dinamik yap ve doğrula</button>
+            <button id="btn-replay-region-no">Hayır, adım düşsün</button>
+            <button id="btn-replay-region-stop" class="danger">Durdur</button>
           </div>
         </div>
         <p id="replay-status" class="small" hidden></p>

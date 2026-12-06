@@ -1128,13 +1128,18 @@ function mergeRegions(state, a, b) {
 // Alan listesini değiştirir (panel: Ekrandaki elementler menüsü, node detayındaki Alanlar, Dinamik
 // alanlar kartı). Nereye: nodeId verilirse o node'un, next ise oluşturulacak node'un (kayıt ekranı
 // henüz bir node değil; node oluşunca ona geçer, bkz. commit), ikisi de yoksa graph genelinin.
-// regions: kapsam adları ("div#mp-itn"). Geri alınabilir (oluşturulacak node'unki hariç).
+// regions: kapsam adları ("div#mp-itn"). add: listeyi değiştirmek yerine eklenir (oynatmadaki öneri, sidepanel/
+// replay.js > askRegion: oynatılan kopyanın listesi ana graph'ınkinden eski olabilir). Geri alınabilir
+// (oluşturulacak node'unki hariç).
 // Döner: { notice, mergeable }. mergeable: alanlar yüzünden ayrı kalmış, şimdi birebir aynı olan node
 // çiftleri [[id, id], …]; panel birleştirmeyi önerir, kendiliğinden birleştirmez (plan > S12).
-async function setRegions(state, { nodeId = null, next = false, regions }) {
+async function setRegions(state, { nodeId = null, next = false, add = false, regions }) {
   if (state.pending) throw new Error('Önce bekleyen "aynı node mu?" sorusunu cevaplayın.');
   if (!Array.isArray(regions) || regions.some((r) => typeof r !== 'string' || !r.trim())) throw new Error('alan listesi geçersiz');
-  const list = [...new Set(regions.map((r) => r.trim()))];
+  const node = nodeId === null ? null : state.nodes.find((n) => n.id === nodeId);
+  if (nodeId !== null && !next && !node) throw new Error('node bulunamadı');
+  const old = next ? state.nextRegions : node ? node.regions ?? [] : state.regions;
+  const list = [...new Set([...(add ? old : []), ...regions.map((r) => r.trim())])];
   const settings = await getSettings();
   const before = new Set(sameNodePairs(state, settings).map((pair) => pair.join()));
   let where;
@@ -1146,8 +1151,6 @@ async function setRegions(state, { nodeId = null, next = false, regions }) {
     state.regions = list;
     where = "graph'ın bütün node'ları";
   } else {
-    const node = state.nodes.find((n) => n.id === nodeId);
-    if (!node) throw new Error('node bulunamadı');
     pushUndo(state, { kind: 'regions', nodeId, regions: node.regions ?? [] });
     if (list.length) node.regions = list;
     else delete node.regions;

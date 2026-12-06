@@ -77,6 +77,8 @@ Bir adım başarısız olursa beklenen node ile ekranın farkı ve edge'in **aks
     İlk sapma: 1. aksiyon "Scroll down"
 ```
 
+Fark kimlikli bir bölgenin içinde toplanmışsa (URL şablonu aynı; ör. haber listesi) bir satır daha yazılır: `Öneri: Fark "section#news" içinde (a 3 → 4). Burası dinamik olabilir…`. Runner sormaz: bölgeyi eklentide dinamik alan olarak işaretleyip modeli yeniden dışa aktarın ([docs/01 > Dinamik alanlar](../docs/01-mimari.md#dinamik-alanlar)). Öneri `report.html`'de ve `report.json`'da (`mismatch.suggestion`) da vardır.
+
 Aksiyon izi: runner her aksiyondan sonra ekrana bakar. Bir aksiyon şu durumlarda ⚠ alır: ekranı kayıttakinden farklı etkiledi (kayıtta "ekranı değiştirdi", oynatmada değiştirmedi ya da tersi; eklentinin dışa aktardığı `changed` işaretiyle), kaydırma kayıttaki konuma varamadı, yakınlaştırma ya da pencere boyutundan sonra görünen alan kayıttakinden farklı. Oynatılamayan aksiyon ✗ alır. Kayıttan ilk sapan aksiyon "İlk sapma" olarak yazılır. Sapma yoksa fark edge'in sonunda ortaya çıkmıştır. İz `report.html`'de, `report.json`'da (`trail`) ve `junit.xml`'de de vardır.
 
 **Çıkış kodu:** `0` bütün adımlar geçti, `1` en az bir adım başarısız, `2` kullanım ya da girdi hatası (ör. yolda olmayan bir edge, modelle uyuşmayan senaryo).
