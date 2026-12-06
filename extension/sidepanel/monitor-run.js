@@ -571,6 +571,7 @@ function jsErrorVerdict(params, errors) {
 //   - Kayıttaki bekleme ('wait') aksiyonunun kendisi: süresi kayıttan gelir, her oynatmada aynıdır.
 //   - Yavaş oynatmanın eklediği süreler: elementin çerçevelenmesi (inPage sarmalayıcısı, apart) ve
 //     aksiyonlar arasındaki ara (slowPauseMs).
+//   - Element bulunamayınca sorulan sorunun cevabını beklemek (askElement sarmalayıcısı, apart).
 //   - Monitörlerin kendi kontrolleri: sarmalayıcılarda ölçülen kısmın dışında kalır.
 // Bu aralarda sayfa çalışmaya devam eder; yavaş oynatmada ölçüm bu yüzden normal hıza göre biraz kısa
 // çıkabilir. En hızlı sayfada bile bir aksiyon 0,7–1 sn sürer: oynatma her aksiyondan ve her beklemeden sonra
@@ -584,7 +585,7 @@ playAction = async (replay, action, replayStep) => {
   const step = run?.replay === replay ? run.steps[replay.step] : null;
   if (!step) return playActionWithoutMonitors(replay, action, replayStep);
   run.entered = true;
-  const part = { type: action.type, play: 0, settle: 0, apart: 0 }; // apart: oynatılırken sayılmayan süre (yavaş oynatmanın vurgusu)
+  const part = { type: action.type, play: 0, settle: 0, apart: 0 }; // apart: oynatılırken sayılmayan süre (yavaş oynatmanın vurgusu, sorunun cevabı)
   step.timing.actions[replay.action] = part;
   if (stepMonitors(run, step).some(isReplaySide)) await keepElement(run, replay, step, replay.action, action);
   run.playing = part;
@@ -624,6 +625,21 @@ inPage = async (replay, request) => {
     return await inPageWithoutMonitors(replay, request);
   } finally {
     part.apart += Math.min(Date.now() - started, request.highlight);
+  }
+};
+
+// askElement sarmalanır: element bulunamayınca oynatma kullanıcıya sorar (replay.js > askElement). Cevabı
+// beklemek kullanıcının süresidir, sayfanın değil: aksiyonun ölçülen süresinden düşülür. Sorudan önceki
+// arama (REPLAY_TIMEOUT_MS) sayılır: sayfa o süre boyunca elementi göstermedi.
+const askElementWithoutMonitors = askElement; // replay.js
+askElement = async (replay, ...args) => {
+  const part = activeRun?.replay === replay ? activeRun.playing : null;
+  if (!part) return askElementWithoutMonitors(replay, ...args);
+  const started = Date.now();
+  try {
+    return await askElementWithoutMonitors(replay, ...args);
+  } finally {
+    part.apart += Date.now() - started;
   }
 };
 

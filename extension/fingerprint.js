@@ -316,6 +316,94 @@ function resolveLocators(ref) {
   return { el: null, tried: triedText() };
 }
 
+// ADAYLAR: hiçbir locator elementi tekil bulamadığında oynatma kullanıcıya sorar (plan > C); seçenekler
+// buradan gelir. İki kaynak:
+//   1. Birden fazla elementle eşleşen locator'ların elementleri ("Sil" yazısı 2 butonda): her biri, onu
+//      gösteren locator başına puan alır.
+//   2. Benzerlik: ekrandaki (çizilmiş) etkileşimli elementler ve kayıttaki elementle aynı etiketli
+//      elementler, kayıttaki tarife (profile) göre puanlanır.
+// Puanlar (açıklanabilir olsun diye sabit): aynı ad 4, benzer ad 3, aynı etiket 2, aynı rol 2, aynı
+// kalıpta id 2 ("ember123" ~ "ember456"), aynı alanda 2, aynı yerde 2 / yakın 1, ortak class başına 1
+// (en fazla 3), eşleşen locator başına 3. CANDIDATE_MIN_SCORE'un altındakiler aday sayılmaz: hiç aday
+// yoksa ekran beklenen ekran olmayabilir. En yüksek puanlı CANDIDATE_LIMIT aday döner, ilki önerilendir.
+// Döner: [{ el, score, reasons: ['aynı ad', 'yakın', …] }]
+const CANDIDATE_MIN_SCORE = 5;
+const CANDIDATE_LIMIT = 3;
+const CANDIDATE_POOL = 2000; // en fazla bu kadar element puanlanır (çok büyük sayfalar)
+
+function locatorCandidates(ref, profile = ref.profile) {
+  const found = new Map(); // el -> { score, reasons }
+  const bump = (el, points, reason) => {
+    const entry = found.get(el) ?? { score: 0, reasons: [] };
+    entry.score += points;
+    if (!entry.reasons.includes(reason)) entry.reasons.push(reason);
+    found.set(el, entry);
+  };
+  for (const locator of actionLocators(ref)) {
+    if (locator.kind === 'point') continue;
+    const matches = locatorMatches(locator);
+    if (matches.length > 1 && matches.length <= 20) for (const el of matches) bump(el, 3, `${LOCATOR_NAMES[locator.kind] ?? locator.kind} eşleşiyor`);
+  }
+  if (profile) {
+    const pool = new Set([...document.querySelectorAll(INTERACTIVE)].slice(0, CANDIDATE_POOL));
+    for (const el of [...document.querySelectorAll(profile.tag || '*')].slice(0, 500)) pool.add(el);
+    for (const el of pool) {
+      if (!isDrawn(el) || el.matches(':disabled')) continue;
+      for (const [points, reason] of similarity(profile, el)) bump(el, points, reason);
+    }
+  }
+  return [...found].map(([el, entry]) => ({ el, ...entry }))
+    .filter((c) => c.score >= CANDIDATE_MIN_SCORE)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, CANDIDATE_LIMIT);
+}
+
+// Kayıttaki tarif ile bir elementin benzerliği: [[puan, neden], …]
+function similarity(profile, el) {
+  const points = [];
+  const tag = el.tagName.toLowerCase();
+  if (tag === profile.tag) points.push([2, 'aynı etiket']);
+  const role = roleOf(el);
+  if (role && role === profile.role) points.push([2, 'aynı rol']);
+  const was = foldName(profile.name || profile.text || '');
+  const now = foldName(accessibleName(el) || (isFormField(el) ? '' : locatorText(el)));
+  if (was && now) {
+    if (was === now) points.push([4, 'aynı ad']);
+    else if (textSimilarity(was, now) >= 0.6) points.push([3, 'benzer ad']);
+  }
+  if (profile.id && el.id && profile.id !== el.id && profile.id.replace(/\d+/g, '#') === el.id.replace(/\d+/g, '#')) points.push([2, 'aynı kalıpta id']);
+  const shared = (profile.classes ?? []).filter((c) => el.classList.contains(c)).length;
+  if (shared) points.push([Math.min(shared, 3), 'ortak class']);
+  const scope = profile.scopes?.at(-1);
+  if (scope && scopeChain(el).includes(scope)) points.push([2, 'aynı alanda']);
+  if (profile.rect) {
+    const box = el.getBoundingClientRect();
+    const dx = box.left + box.width / 2 - (profile.rect.x + profile.rect.w / 2);
+    const dy = box.top + box.height / 2 - (profile.rect.y + profile.rect.h / 2);
+    const distance = Math.hypot(dx, dy);
+    if (distance < 40) points.push([2, 'aynı yerde']);
+    else if (distance < 150) points.push([1, 'yakın']);
+  }
+  return points;
+}
+
+// Ad karşılaştırması için: küçük harf, Türkçe İ/ı katlanır, harf ve rakam dışı atılır ("Log in" ~ "Login").
+function foldName(text) {
+  return String(text).toLowerCase().replace(/̇/g, '').replace(/ı/g, 'i').replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+// 0..1: 1 aynı. Düzenleme mesafesine (Levenshtein) göre.
+function textSimilarity(a, b) {
+  if (!a.length || !b.length) return 0;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    previous = row;
+  }
+  return 1 - previous[b.length] / Math.max(a.length, b.length);
+}
+
 // Aksiyonun locator listesi. Bu özellikten önce kaydedilmiş aksiyonda locators yoktur: liste
 // target ve selector'dan kurulur (önce tür + sıra, sonra CSS; eskiden de bu sırayla aranıyordu).
 function actionLocators({ locators, target, selector, preferred } = {}) {
@@ -388,7 +476,7 @@ function profileOf(el) {
   const box = el.getBoundingClientRect();
   const classes = [...el.classList].filter((c) => !/\d{3,}/.test(c) && !/^(css|sc|jsx|emotion)-/.test(c)).slice(0, 8);
   return {
-    tag: el.tagName.toLowerCase(), role: roleOf(el), name: accessibleName(el),
+    tag: el.tagName.toLowerCase(), id: el.id || '', role: roleOf(el), name: accessibleName(el),
     text: isFormField(el) ? '' : locatorText(el), classes,
     rect: { x: Math.round(box.left), y: Math.round(box.top), w: Math.round(box.width), h: Math.round(box.height) },
     scopes: scopeChain(el),

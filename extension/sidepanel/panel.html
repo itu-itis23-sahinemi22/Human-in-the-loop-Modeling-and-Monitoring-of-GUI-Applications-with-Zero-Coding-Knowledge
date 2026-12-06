@@ -189,6 +189,18 @@
             <button id="btn-replay-cancel">Vazgeç</button>
           </div>
         </div>
+        <!-- Oynatma sırasında: hiçbir locator elementi bulamadı (replay.js > askElement). Oynatma cevabı
+           bekler; aday seçilirse aksiyonun locator'ları güncellenir ve koşu sürer. -->
+        <div id="replay-ask" class="card highlight" hidden>
+          <p id="replay-ask-text"></p>
+          <p id="replay-ask-tried" class="small"></p>
+          <ul id="replay-ask-options" class="ask-options"></ul>
+          <div class="toolbar">
+            <button id="btn-replay-ask-use" class="primary">Seçilenle devam et</button>
+            <button id="btn-replay-ask-skip">Aksiyonu atla</button>
+            <button id="btn-replay-ask-stop" class="danger">Durdur</button>
+          </div>
+        </div>
         <p id="replay-status" class="small" hidden></p>
         <ol id="replay-steps" class="replay-steps"></ol>
         <ul id="replay-diff" class="reasons"></ul>

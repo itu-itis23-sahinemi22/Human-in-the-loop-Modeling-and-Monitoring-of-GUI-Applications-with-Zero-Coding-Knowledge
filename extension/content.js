@@ -939,7 +939,7 @@ function sendHover(el) {
 //   clipboardWatch / clipboardSeen : kopyala / kes kısayolundan önce izlemeye başla / sonra ne oldu
 //             (fingerprint.js > PANO); { operation, blocked } ya da null
 //   paste   : odaktaki elemente kayıttaki metinle 'paste' olayı (fingerprint.js > firePaste); { blocked }
-async function replayRequest({ op, target, selector, locators, preferred, label, highlight, select, value, x, y, text, start, end, hidden }) {
+async function replayRequest({ op, target, selector, locators, preferred, label, profile, id, highlight, select, value, x, y, text, start, end, hidden }) {
   if (op === 'settled') {
     await settled();
     return fingerprint();
@@ -947,6 +947,14 @@ async function replayRequest({ op, target, selector, locators, preferred, label,
   if (op === 'clipboardWatch') return { watching: watchClipboard() };
   if (op === 'clipboardSeen') return { seen: clipboardSeen() };
   if (op === 'paste') return firePaste(document.activeElement, text);
+  if (op === 'candidates') return { candidates: findCandidates({ target, selector, locators, preferred, label }, profile) };
+  if (op === 'mark') return markCandidate(replayCandidates[id] ?? null);
+  if (op === 'adopt') {
+    const el = replayCandidates[id];
+    if (!el?.isConnected) return { missing: true };
+    markCandidate(null);
+    return locatorFields(el); // fingerprint.js: seçilen elementin bütün locator'ları ve tarifi
+  }
   if (op === 'scroll') {
     const box = selector ? document.querySelector(selector) : window;
     if (!box) return { missing: true };
@@ -1000,6 +1008,41 @@ async function replayRequest({ op, target, selector, locators, preferred, label,
 }
 
 // Element locator'larla bulunur: fingerprint.js > resolveLocators (runner da aynısını kullanır).
+
+// ADAYLAR (hiçbir locator elementi bulamadı, panel kullanıcıya soruyor; plan > C). Adaylar
+// fingerprint.js > locatorCandidates'ten gelir; elementleri burada sırayla saklanır: panel bir adayın
+// üzerine gelince çerçevelenir ('mark'), seçilince elementin locator'ları yeniden çıkarılır ('adopt').
+// Panele giden: [{ id, label, score, reasons }]; id bu listedeki sıra.
+let replayCandidates = [];
+
+function findCandidates(ref, profile) {
+  const found = locatorCandidates(ref, profile);
+  replayCandidates = found.map((c) => c.el);
+  return found.map((c, id) => ({ id, label: candidateLabel(c.el), score: c.score, reasons: c.reasons }));
+}
+
+// "button "Log in"" ya da "input "E-posta"": etiket ve kullanıcının gördüğü ad (form alanında değeri asla).
+function candidateLabel(el) {
+  const name = isFormField(el) ? fieldName(el) : visibleText(el);
+  return `${el.tagName.toLowerCase()}${name ? ` "${name}"` : ''}`;
+}
+
+// Adayın sayfada çerçevesi (el null: kaldır). Kaydırılmaz: ekranın dışındaysa çerçeve görünmez.
+// Çerçeve tıklamayı almaz; soru cevaplanınca kaldırılır (ekran görüntüsüne girmesin).
+let candidateFrame = null;
+
+function markCandidate(el) {
+  candidateFrame?.remove();
+  candidateFrame = null;
+  if (!el?.isConnected) return {};
+  const r = el.getBoundingClientRect();
+  candidateFrame = document.createElement('div');
+  candidateFrame.style.cssText = `position:fixed;left:${r.left - 4}px;top:${r.top - 4}px;width:${r.width + 8}px;height:${r.height + 8}px;`
+    + 'box-sizing:border-box;border:3px solid #2563eb;border-radius:6px;box-shadow:0 0 0 4px rgba(37,99,235,.3);'
+    + 'z-index:2147483647;pointer-events:none;';
+  document.documentElement.append(candidateFrame);
+  return {};
+}
 
 // isDrawn (element çizilmiş mi) fingerprint.js > LOCATOR'LAR'dadır.
 

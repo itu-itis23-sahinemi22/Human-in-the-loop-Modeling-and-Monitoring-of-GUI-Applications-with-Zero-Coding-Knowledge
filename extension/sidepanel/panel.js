@@ -693,6 +693,7 @@ function undoText(entry) {
   if (entry.kind === 'merge') return `"${entry.node.name}" node'unun birleştirilmesini geri al`;
   if (entry.kind === 'wait') return `Bekleme süresinin değişmesini geri al (${seconds(entry.action.ms)})`;
   if (entry.kind === 'bot') return `"${entry.action.label}" için bot işaretinin değişmesini geri al`;
+  if (entry.kind === 'locators') return `"${entry.action.label}" için seçilen elementi geri al (kayıttaki locator'lar)`;
   return `"${entry.action.label}" aksiyonunun silinmesini geri al`;
 }
 
@@ -1897,7 +1898,64 @@ function renderReplay() {
     .map((text) => Object.assign(document.createElement('li'), { textContent: text })));
   $('replay-result-actions').hidden = !(broken?.screenshot && nodeById(broken.target)?.screenshot);
   if (shown) $('replay-status').textContent = replayStatusText(shown, running);
+  renderReplayAsk();
 }
+
+// SORU: oynatmada hiçbir locator elementi bulamadı (replay.js > askElement). Oynatma cevabı bekler.
+// Seçenekler sayfadaki adaylardır (fingerprint.js > locatorCandidates), ilki önerilen ve seçili gelir;
+// üzerine gelinen aday sayfada mavi çerçeveyle gösterilir. Aday yoksa ekran beklenen ekran olmayabilir.
+// Cevap: { choice: 'candidate', id } (Seçilenle devam et) | { choice: 'skip' } | { choice: 'stop' }.
+let replayAsk = null; // { question, resolve }: cevap bekleyen soru
+
+function askReplay(question) {
+  return new Promise((resolve) => {
+    replayAsk = { question, resolve };
+    renderReplayAsk();
+    $('replay-ask').scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function answerReplay(answer) {
+  const ask = replayAsk;
+  replayAsk = null;
+  renderReplayAsk();
+  ask?.resolve(answer);
+}
+
+function markReplayCandidate(id) {
+  if (replay) chrome.tabs.sendMessage(replay.tabId, { type: 'REPLAY', op: 'mark', id }, { frameId: 0 }).catch(() => { });
+}
+
+function renderReplayAsk() {
+  const question = replay && replayAsk?.question;
+  $('replay-ask').hidden = !question;
+  if (!question) return;
+  const { label, tried, candidates } = question;
+  $('replay-ask-text').textContent = candidates.length
+    ? `"${label}" elementi bulunamadı. Şuna tıklayalım mı?`
+    : `"${label}" elementi bulunamadı ve ekranda ona benzeyen bir element yok. Ekran beklenen ekran olmayabilir (önceki aksiyon başka bir yere götürmüş olabilir).`;
+  $('replay-ask-tried').textContent = `Denenenler (eşleşme sayısı): ${tried ?? 'yok'}`;
+  $('replay-ask-options').replaceChildren(...candidates.map((c, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<label><input type="radio" name="replay-ask-choice"><span><span class="name"></span><small></small></span></label>';
+    const input = li.querySelector('input');
+    input.value = String(c.id);
+    input.checked = i === 0;
+    li.querySelector('.name').textContent = `${c.label}${i === 0 ? ' (önerilen)' : ''}`;
+    li.querySelector('small').textContent = c.reasons.join(', ');
+    li.onmouseenter = () => markReplayCandidate(c.id);
+    li.onmouseleave = () => markReplayCandidate(null);
+    return li;
+  }));
+  $('btn-replay-ask-use').hidden = !candidates.length;
+}
+
+$('btn-replay-ask-use').onclick = () => {
+  const chosen = document.querySelector('input[name="replay-ask-choice"]:checked');
+  if (chosen) answerReplay({ choice: 'candidate', id: Number(chosen.value) });
+};
+$('btn-replay-ask-skip').onclick = () => answerReplay({ choice: 'skip' });
+$('btn-replay-ask-stop').onclick = () => answerReplay({ choice: 'stop' });
 
 function replayStatusText(shown, running) {
   const total = shown.steps.length;
@@ -2197,7 +2255,10 @@ $('btn-replay-anyway').onclick = () => {
   if (start) runReplay(start.tab, start.edges);
 };
 $('btn-replay-cancel').onclick = closeReplayCheck;
-$('btn-replay-stop').onclick = () => replay?.stop();
+$('btn-replay-stop').onclick = () => {
+  replay?.stop();
+  answerReplay({ choice: 'stop' }); // soru bekliyorsa kapanır
+};
 
 function closeReplayCheck() {
   replayStart = null;
@@ -2218,19 +2279,25 @@ async function runReplay(tab, edges) {
     tabId: tab.id, edges, settings, secrets: replaySecrets, slow: $('replay-slow').checked,
     nodes: new Map(graph.nodes.map((n) => [n.id, n])),
     scenario: { id: scenario.id, graph },
+    ask: askReplay,
     onUpdate: renderScenario,
   });
   renderStatus();
   renderScenario();
   const result = await replay.done;
   replay = null;
+  replayAsk = null;
   replayResult = { runKey: key, ...result };
   await send({ type: 'REPLAY', active: false, endNodeId: result.endNodeId, tabId: result.tabId });
+  // Soruyla düzeltilen aksiyonlar ana graph'a yazıldı; senaryonun kopyası ana graph'tan yenilenir
+  // (kopya ile ana graph'ın farkı yalnızca monitörler olsun; "Ana graph'tan yenile" gibi).
+  if (result.fixes.length) await persistScenario({ copy: true });
   const broken = result.steps.find((s) => s.status === 'failed' || s.status === 'stopped');
   const end = nodeById(result.endNodeId);
+  const fixed = result.fixes.length ? ` Seçtiğiniz ${result.fixes.length} element ana graph'a yazıldı, senaryonun kopyası yenilendi.` : '';
   showMessage(broken
-    ? { error: `Koşu ${broken.status === 'stopped' ? 'durduruldu' : `"${broken.name}" adımında kaldı`}. Kayda devam etmek için bulunduğunuz ekranın node'unu seçip "Buradan devam et"e basın.` }
-    : { notice: `Koşu geçti: ${result.steps.length}/${result.steps.length} edge. Kayıt "${end?.name}" node'undan sürüyor.` });
+    ? { error: `Koşu ${broken.status === 'stopped' ? 'durduruldu' : `"${broken.name}" adımında kaldı`}. Kayda devam etmek için bulunduğunuz ekranın node'unu seçip "Buradan devam et"e basın.${fixed}` }
+    : { notice: `Koşu geçti: ${result.steps.length}/${result.steps.length} edge. Kayıt "${end?.name}" node'undan sürüyor.${fixed}` });
   renderStatus();
   renderScenario();
 }

@@ -33,13 +33,15 @@ const REPLAY_STOPPED = 'Oynatma durduruldu.';
 // scenario: oynatılan senaryo { id, graph } (graph: senaryonun kendi graph'ı; edges ve nodes
 // ondan alınır). Oynatma kullanmaz; replay.scenario'da durur, oynatmaya bağlanan kod (ör.
 // senaryoya özel monitörler) hangi senaryonun hangi graph'ının oynatıldığını buradan okur.
+// ask(question): element bulunamayınca kullanıcıya sorar (bkz. SORU); { choice: 'candidate', id } |
+// { choice: 'skip' } | { choice: 'stop' } ile çözülen bir Promise döner. Verilmezse sorulmaz, adım düşer.
 // Döner: { stop(), done } ve done şuna çözülür:
 //   { status: passed | failed | stopped, endNodeId, tabId, steps: [{ edgeId, name, target,
 //     status: pending | running | passed | failed | stopped | skipped, error?, mismatch?,
-//     warnings, duration }] }
-function startReplay({ tabId, edges, nodes, settings, secrets, slow, scenario = null, onUpdate }) {
+//     warnings, duration }], fixes: [{ edgeId, index, label }] (soruyla düzeltilen aksiyonlar) }
+function startReplay({ tabId, edges, nodes, settings, secrets, slow, scenario = null, ask = null, onUpdate }) {
   const replay = {
-    tabId, tabs: [tabId], settings, secrets, slow, scenario,
+    tabId, tabs: [tabId], settings, secrets, slow, scenario, ask, edges, question: null, fixes: [],
     steps: edges.map((edge) => ({ edgeId: edge.id, name: edge.name, target: edge.target, status: 'pending', warnings: [] })),
     step: -1, action: -1, actionLabel: '',
     attached: new Set(), emulated: new Set(), opened: [], stopped: false, stopReason: null,
@@ -82,6 +84,10 @@ async function playRun(replay, edges, nodes) {
             await afterAction(replay);
           } catch (error) {
             if (replay.stopped) throw error;
+            if (error.skip) { // kullanıcı soruda "Aksiyonu atla" dedi
+              warnStep(step, error.message);
+              continue;
+            }
             throw new Error(`Aksiyon ${j + 1}/${edge.actions.length} ("${action.label}") oynatılamadı: ${error.message}`);
           }
         }
@@ -118,6 +124,7 @@ async function playRun(replay, edges, nodes) {
     endNodeId: broken ? null : edges.at(-1)?.target ?? null,
     tabId: replay.tabId,
     steps: replay.steps,
+    fixes: replay.fixes,
   };
 }
 
@@ -345,7 +352,7 @@ async function selectText(replay, action, step) {
 // başkası bulduysa adıma uyarı yazılır (fallback). flash: yavaş oynatmada vurgulansın mı. hidden: gizli checkbox /
 // radio da kabul edilir (yalnızca doldurma; bkz. checkHidden); o zaman cevapta nokta yoktur.
 async function locate(replay, action, step, flash = true, hidden = false) {
-  const deadline = Date.now() + REPLAY_TIMEOUT_MS;
+  let deadline = Date.now() + REPLAY_TIMEOUT_MS;
   for (;;) {
     const found = await inPage(replay, { op: 'locate', ...ref(action), highlight: flash && replay.slow ? REPLAY_FLASH_MS : 0, hidden });
     if (found.hidden) return found;
@@ -356,10 +363,62 @@ async function locate(replay, action, step, flash = true, hidden = false) {
     if (Date.now() > deadline) {
       const target = action.target ? `${action.target.key} #${action.target.index}` : 'hedef yok';
       if (found.covered) throw new Error(`element başka bir katmanın altında (${target}).`);
-      throw new Error(`element bulunamadı (denenenler: ${found.tried ?? 'yok'}).`);
+      if (!replay.ask) throw new Error(`element bulunamadı (denenenler: ${found.tried ?? 'yok'}).`);
+      await askElement(replay, action, step, found.tried); // seçilen adayla locator'lar güncellendi
+      deadline = Date.now() + REPLAY_TIMEOUT_MS;
+      continue;
     }
     await pause(replay, 200);
   }
+}
+
+// SORU (plan > C): hiçbir locator elementi tekil bulamadı. Oynatma durur, panel sorar; cevaptan sonra
+// koşu kaldığı yerden sürer:
+//   - aday: sayfadaki adaylar (fingerprint.js > locatorCandidates; content.js > ADAYLAR). Seçilenin
+//     locator'ları yeniden çıkarılır (o tek aksiyonu yeniden kaydetmek gibi), aksiyon hem burada (oynatılan
+//     kopya) hem ana graph'ta güncellenir (background.js > setLocators); element yeniden aranır.
+//   - atla: aksiyon oynatılmaz, adıma uyarı yazılır, sıradaki aksiyona geçilir (playRun).
+//   - durdur: oynatma durur.
+// Cevap beklenirken oynatma durdurulursa (Durdur, hata ayıklama çubuğunda "İptal") soru kapanır.
+async function askElement(replay, action, step, tried) {
+  const { candidates } = await inPage(replay, { op: 'candidates', ...ref(action), profile: action.profile });
+  replay.question = { label: action.label, tried, candidates };
+  replay.update();
+  let answer;
+  try {
+    answer = await Promise.race([replay.ask(replay.question), untilStopped(replay)]);
+  } finally {
+    replay.question = null;
+    await inPage(replay, { op: 'mark', id: null }).catch(() => { });
+    replay.update();
+  }
+  checkStopped(replay);
+  if (answer?.choice === 'skip') {
+    throw Object.assign(new Error(`"${action.label}": element bulunamadı (denenenler: ${tried ?? 'yok'}); aksiyon atlandı.`), { skip: true });
+  }
+  if (answer?.choice !== 'candidate') {
+    replay.stop(`Oynatma durduruldu: "${action.label}" elementi bulunamadı.`);
+    checkStopped(replay);
+  }
+  const fields = await inPage(replay, { op: 'adopt', id: answer.id });
+  if (fields.missing) throw new Error('seçilen element artık sayfada yok.');
+  const edge = replay.edges[replay.step];
+  const index = replay.action;
+  const fixed = withLocators(action, fields); // settings.js
+  const saved = await chrome.runtime.sendMessage({ type: 'SET_LOCATORS', edgeId: edge.id, index, time: action.time, locators: fixed.locators, profile: fixed.profile })
+    .catch((error) => ({ error: error.message }));
+  for (const key of Object.keys(action)) delete action[key];
+  Object.assign(action, fixed); // oynatılan kopyadaki aksiyon da (koşu yeni locator'larla sürer)
+  replay.fixes.push({ edgeId: edge.id, index, label: action.label });
+  warnStep(step, saved?.error
+    ? `"${action.label}": seçtiğiniz element kullanıldı, ama ana graph'a yazılamadı (${saved.error}).`
+    : `"${action.label}": element bulunamadı; seçtiğiniz element kullanıldı ve aksiyonun locator'ları güncellendi.`);
+}
+
+// Oynatma durdurulunca çözülür (soru beklerken Durdur ya da "İptal").
+async function untilStopped(replay) {
+  while (!replay.stopped) await new Promise((resolve) => setTimeout(resolve, 200));
+  return { choice: 'stop' };
 }
 
 async function focus(replay, action, step) {

@@ -384,6 +384,7 @@ async function handle(message, sender) {
     case 'SET_BUFFERED_WAIT': return setBufferedWait(state, message.index, message.time, message.ms);
     case 'SET_BOT': return setBot(state, message.edgeId, message.index, message.bot);
     case 'SET_BUFFERED_BOT': return setBufferedBot(state, message.index, message.time, message.bot);
+    case 'SET_LOCATORS': return setLocators(state, message.edgeId, message.index, message.time, message);
     case 'MERGE_NODES': return mergeNodes(state, message.keepId, message.removeId);
     case 'UNDO': return undo(state);
     case 'REPLAY': return setReplay(state, message);
@@ -1215,6 +1216,21 @@ function withBot({ bot: _old, ...action }, bot) {
   return bot ? { ...action, bot: true } : action;
 }
 
+// LOCATOR DÜZELTME (panelde oynatma, element bulunamadı; sidepanel/replay.js > askElement): kullanıcının
+// seçtiği elementin locator'ları aksiyona yazılır (settings.js > withLocators). Aksiyon kopyadaki edge
+// id'si ve sırasıyla bulunur; ana graph kopyadan sonra değiştiyse zamanı (time) tutmaz, yazılmaz. Edge
+// "düzenlendi" sayılmaz (aksiyonlar aynı); eski locator'lar aksiyonun recordedLocators'ında kalır.
+// Geri alınabilir.
+function setLocators(state, edgeId, index, time, { locators, profile }) {
+  const edge = state.edges.find((e) => e.id === edgeId);
+  const action = edge?.actions[index];
+  if (!action || action.time !== time) throw new Error("aksiyon ana graph'ta bulunamadı (edge değişmiş ya da silinmiş olabilir)");
+  if (!Array.isArray(locators) || !locators.length) throw new Error('locator listesi boş');
+  pushUndo(state, { kind: 'locators', edgeId, index, action });
+  edge.actions[index] = withLocators(action, { locators, profile });
+  return save(state);
+}
+
 
 // -----------------------------------------------------------------------------
 // GERİ AL: node, edge ve edge'den aksiyon silmeleri ("Geri al" butonu / Ctrl+Z)
@@ -1263,6 +1279,12 @@ async function undo(state) {
     edge.actions[entry.index] = entry.action;
     dropRecordedIfSame(edge);
     notice = `"${edge.name}" edge'indeki bekleme ${(entry.action.ms / 1000).toFixed(1).replace('.', ',')} sn'ye döndü.`;
+  } else if (entry.kind === 'locators') {
+    // Oynatmada seçilen elementle güncellenen locator'lar: eski aksiyon yerine döner.
+    const edge = state.edges.find((e) => e.id === entry.edgeId);
+    if (edge?.actions[entry.index]?.time !== entry.action.time) return save(state).then(() => ({ notice: 'Locator değişikliği geri alınamadı: edge ya da aksiyon artık yok.' }));
+    edge.actions[entry.index] = entry.action;
+    notice = `"${entry.action.label}" yine kayıttaki locator'larıyla aranacak.`;
   } else if (entry.kind === 'bot') {
     // Bot işaretinin değişmesi: eski aksiyon yerine döner.
     const edge = state.edges.find((e) => e.id === entry.edgeId);
