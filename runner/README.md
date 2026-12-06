@@ -246,7 +246,7 @@ Kayıttaki eşleştirme kuralının aynısıdır: URL şablonu ve edge set'i, d�
 
 ### Elementi bulmak
 
-Önce kayıttaki düzeyde aranır: aksiyonun `target`'ı, yani "bu türün ekrandaki n'incisi" (`fingerprint.js > targetElement()`). State aynı olduğu sürece bu element vardır. Bulunamazsa kayıttaki CSS selector kullanılır ve uyarı yazılır, çünkü selector başka bir elementi gösteriyor olabilir. İkisi de `--timeout` boyunca denenir: element sayfanın durulmasından sonra da gelebilir.
+Aksiyonun kayıttaki locator'ları öncelik sırasıyla denenir, ilk **tekil** eşleşen kazanır (`fingerprint.js > resolveLocators()`; panelde de aynısı). İlk sırada kayıttaki düzey vardır: `target`, yani "bu türün ekrandaki n'incisi"; state aynı olduğu sürece bu element vardır. Bulunamazsa test id, id, rol + ad, etiket, name, yazı ve CSS denenir ([docs/04 > Aksiyon](../docs/04-veri-modeli.md#aksiyon), `locators`); birden fazla elementle eşleşen locator atlanır. İlk locator dışında biriyle bulunursa uyarı yazılır (hangileri tutmadı, hangisiyle bulundu, başka hangileri aynı elementi gösteriyor), çünkü yedek locator başka bir elementi gösteriyor olabilir. Locator'ları olmayan eski kayıtlarda liste `target` ve `selector`'dan kurulur. Hepsi `--timeout` boyunca denenir: element sayfanın durulmasından sonra da gelebilir.
 
 ### Görünen alan
 

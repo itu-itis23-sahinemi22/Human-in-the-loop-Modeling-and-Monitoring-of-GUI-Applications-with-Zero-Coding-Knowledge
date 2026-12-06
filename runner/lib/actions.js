@@ -3,8 +3,8 @@
 // -----------------------------------------------------------------------------
 // Edge'in kaydedilen tarayıcı aksiyonları (properties.uiActions) Playwright ile tekrar
 // oynatılır. Her tipin karşılığı: docs/04-veri-modeli.md > Aksiyon.
-// Element önce kayıttaki düzeyde aranır: "bu türün ekrandaki n'incisi" (target,
-// fingerprint.js > targetElement). Bulunamazsa kayıttaki CSS selector kullanılır.
+// Element, kayıttaki bütün locator'larıyla öncelik sırasıyla aranır (eklentinin fingerprint.js >
+// resolveLocators; ilk sırada "bu türün ekrandaki n'incisi"). Bkz. elementOf.
 // =============================================================================
 
 import { urlKey } from './state.js';
@@ -125,39 +125,42 @@ async function selectText(page, action, run) {
   if (!selected) run.warn(`"${action.label}": seçilen metin sayfada bulunamadı; seçim kurulmadı.`);
 }
 
-// Aksiyonun elementi. Element sayfa durulduktan sonra da gelebilir: hedef ve selector
-// timeout boyunca tekrar denenir. Hedef bulunamayıp selector'la bulunursa uyarı verilir:
-// kayıttaki düzeyde aynı element olmayabilir. hidden: görünmeyen checkbox / radio da kabul edilir
-// (yalnızca doldurma; bkz. checkHidden).
+// Aksiyonun elementi: locator'lar öncelik sırasıyla, ilk tekil eşleşen (eklentinin fingerprint.js >
+// resolveLocators; panelde de aynısı). Element sayfa durulduktan sonra da gelebilir: timeout boyunca
+// tekrar denenir. İlk locator tutmayıp başkası bulduysa uyarı yazılır (hangileri tutmadı, hangisiyle
+// bulundu). hidden: görünmeyen checkbox / radio da kabul edilir (yalnızca doldurma; bkz. checkHidden).
 async function elementOf(page, action, { timeout, warn }, hidden = false) {
   const deadline = Date.now() + timeout;
   for (;;) {
-    if (action.target?.index) {
-      const element = await targetElement(page, action.target);
-      if (element) return element;
+    const found = await resolveElement(page, action);
+    if (found?.element) {
+      if (found.note) warn(found.note);
+      return found.element;
     }
-    if (action.selector) {
+    if (hidden && action.selector && !action.target?.index) {
       const locator = page.locator(action.selector).first();
-      if (await locator.isVisible().catch(() => false)) {
-        if (action.target?.index) warn(`"${action.label}": hedef (${action.target.key} #${action.target.index}) ekranda yok, selector kullanıldı (${action.selector}).`);
-        return locator;
-      }
-      if (hidden && !action.target?.index && await isCheckbox(locator)) return locator;
+      if (await isCheckbox(locator)) return locator;
     }
     if (Date.now() > deadline) {
-      const target = action.target ? `${action.target.key} #${action.target.index}` : 'hedef yok';
-      throw new Error(`"${action.label}" elementi bulunamadı (${target}, selector: ${action.selector ?? 'yok'}).`);
+      throw new Error(`"${action.label}" elementi bulunamadı (denenenler: ${found?.tried ?? 'sayfaya ulaşılamadı'}).`);
     }
     await page.waitForTimeout(200);
   }
 }
 
-async function targetElement(page, target) {
+// Sayfada resolveLocators: { element (ElementHandle ya da null), note, tried }. Sayfa değişiyorsa null.
+async function resolveElement(page, { target, selector, locators, preferred, label }) {
   try {
-    const handle = await page.evaluateHandle((target) => window.__graphRecorder?.targetElement(target) ?? null, target);
-    const element = handle.asElement();
-    if (!element) await handle.dispose();
-    return element;
+    const handle = await page.evaluateHandle((ref) => {
+      const found = window.__graphRecorder?.resolveLocators(ref);
+      return found ? { el: found.el, note: found.first ? null : found.note, tried: found.tried } : null;
+    }, { target, selector, locators, preferred, label });
+    const info = await handle.evaluate((h) => h && { note: h.note, tried: h.tried });
+    const el = info ? await handle.getProperty('el') : null;
+    await handle.dispose();
+    const element = el?.asElement() ?? null;
+    if (el && !element) await el.dispose();
+    return info && { element, ...info };
   } catch (error) {
     if (/Execution context was destroyed|Cannot find context/.test(error.message)) return null; // sayfa değişiyor
     throw error;

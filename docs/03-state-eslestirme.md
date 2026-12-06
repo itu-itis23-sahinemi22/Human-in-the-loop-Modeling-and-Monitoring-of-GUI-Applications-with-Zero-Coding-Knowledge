@@ -140,7 +140,7 @@ State tür düzeyinde tanımlı ("ekranda 5 tane `button:Sil` var"). Edge'in hed
 
 Neden gerekli: Kaydırılabilir bir listede liste üstteyken 1-5., kaydırınca 16-20. satırlar görünür. Sayılar eşit olduğu için bu iki ekran aynı state'tir. Edge "16. satırdaki Sil" diye kaydedilseydi, o satır diğer ekranda ekranda olmazdı ve **çakışma** olurdu. "Görünen 2. Sil" ise sayılar eşit olduğu sürece iki ekranda da vardır. Kural: **sayılı kümeleri eşit iki ekranda her "türün n'incisi" hedefi bulunur**; aynı state sayılan ekranlar arasında edge çakışması olmaz.
 
-Bedeli: edge belirli bir veri satırını değil, ekrandaki bir **konumu** modeller ("görünen 2. Sil"). Model tabanlı test için genelde istenen budur (ekran modellenir, veri değil). Tekrar oynatma ve ileride üretilecek test kodu, elementi önce `target` ile ("görünen n'inci tür"), bulamazsa selector ile arar.
+Bedeli: edge belirli bir veri satırını değil, ekrandaki bir **konumu** modeller ("görünen 2. Sil"). Model tabanlı test için genelde istenen budur (ekran modellenir, veri değil). Tekrar oynatma ve ileride üretilecek test kodu, elementi önce `target` ile ("görünen n'inci tür"), bulamazsa aksiyonun diğer locator'larıyla (test id, id, rol + ad, etiket, yazı, CSS) arar.
 
 Ölçüm (gerçek Chrome, 20 satırlık kaydırılabilir liste, her satırda "Düzenle" `data-test`, "Sil" `aria-label`, kimliksiz "Paylaş"):
 

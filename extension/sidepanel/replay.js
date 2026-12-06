@@ -330,7 +330,7 @@ async function selectText(replay, action, step) {
   for (;;) {
     const result = await inPage(replay, { op: 'select', ...ref(action), text: action.text, start: action.start, end: action.end });
     if (!result.missing) {
-      if (result.viaSelector) warnSelector(action, step);
+      if (result.fallback) warnStep(step, result.fallback);
       if (!result.selected) warnStep(step, `"${action.label}": seçilen metin sayfada bulunamadı; seçim kurulmadı.`);
       return;
     }
@@ -340,8 +340,9 @@ async function selectText(replay, action, step) {
 }
 
 // Elementin tıklanacak noktası ve türü. Element sayfa durulduktan sonra da gelebilir ya da bir
-// süre başka bir katmanın altında kalabilir: timeout boyunca tekrar denenir. Kayıttaki hedef yok
-// ama selector bulduysa uyarılır. flash: yavaş oynatmada vurgulansın mı. hidden: gizli checkbox /
+// süre başka bir katmanın altında kalabilir: timeout boyunca tekrar denenir. Element aksiyonun
+// locator'larıyla, öncelik sırasıyla bulunur (fingerprint.js > resolveLocators); ilk locator tutmayıp
+// başkası bulduysa adıma uyarı yazılır (fallback). flash: yavaş oynatmada vurgulansın mı. hidden: gizli checkbox /
 // radio da kabul edilir (yalnızca doldurma; bkz. checkHidden); o zaman cevapta nokta yoktur.
 async function locate(replay, action, step, flash = true, hidden = false) {
   const deadline = Date.now() + REPLAY_TIMEOUT_MS;
@@ -349,13 +350,13 @@ async function locate(replay, action, step, flash = true, hidden = false) {
     const found = await inPage(replay, { op: 'locate', ...ref(action), highlight: flash && replay.slow ? REPLAY_FLASH_MS : 0, hidden });
     if (found.hidden) return found;
     if (!found.missing && !found.covered) {
-      if (found.viaSelector) warnSelector(action, step);
+      if (found.fallback) warnStep(step, found.fallback);
       return found;
     }
     if (Date.now() > deadline) {
       const target = action.target ? `${action.target.key} #${action.target.index}` : 'hedef yok';
       if (found.covered) throw new Error(`element başka bir katmanın altında (${target}).`);
-      throw new Error(`element bulunamadı (${target}, selector: ${action.selector ?? 'yok'}).`);
+      throw new Error(`element bulunamadı (denenenler: ${found.tried ?? 'yok'}).`);
     }
     await pause(replay, 200);
   }
@@ -367,12 +368,9 @@ async function focus(replay, action, step) {
   if (result.missing) throw new Error('element odaklanamadı.');
 }
 
-function ref({ target, selector }) {
-  return { target, selector };
-}
-
-function warnSelector(action, step) {
-  warnStep(step, `"${action.label}": hedef (${action.target.key} #${action.target.index}) ekranda yok, selector kullanıldı (${action.selector}).`);
+// Elementi bulmak için sayfaya gidenler (content.js > replayRequest).
+function ref({ target, selector, locators, preferred, label }) {
+  return { target, selector, locators, preferred, label };
 }
 
 // Kayıttaki değer alanın türüne göre: açılır liste (seçenek değeri), checkbox / radio (işaretli
@@ -603,9 +601,9 @@ async function drag(replay, action, step) {
 
 async function dropPoint(replay, action, step, from) {
   if (action.to) {
-    const found = await inPage(replay, { op: 'point', ...ref(action.to), x: action.to.x, y: action.to.y });
+    const found = await inPage(replay, { op: 'point', ...ref({ ...action.to, label: `${action.label} (bırakılacak yer)` }), x: action.to.x, y: action.to.y });
     if (!found.missing) {
-      if (found.viaSelector) warnStep(step, `"${action.label}": bırakılacak yer (${action.to.target.key} #${action.to.target.index}) ekranda yok, selector kullanıldı (${action.to.selector}).`);
+      if (found.fallback) warnStep(step, found.fallback);
       return { x: found.x, y: found.y };
     }
     warnStep(step, `"${action.label}": bırakılacak yer ekranda bulunamadı; kayıttaki mesafe (${action.dx}, ${action.dy}) kullanıldı.`);

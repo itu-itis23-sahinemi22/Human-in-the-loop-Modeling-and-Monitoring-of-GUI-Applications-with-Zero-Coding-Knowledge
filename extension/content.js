@@ -919,9 +919,11 @@ function sendHover(el) {
 // -----------------------------------------------------------------------------
 // Panel aksiyonları kullanıcının kendi tarayıcısında tekrar oynatırken sayfayla ilgili işleri
 // buraya sorar. Fare ve klavye olaylarını panel DevTools protokolüyle (chrome.debugger) kendisi
-// gönderir: gerçek kullanıcı olayı gibidir (isTrusted). Element runner'daki sırayla aranır:
-// önce kayıttaki hedef ("bu türün ekrandaki n'incisi"), yoksa CSS selector. Oynatma sürerken
-// bu sayfanın gönderdiği aksiyonları background kaydetmez.
+// gönderir: gerçek kullanıcı olayı gibidir (isTrusted). Element runner'daki kuralla aranır:
+// aksiyonun locator'ları öncelik sırasıyla, ilk tekil eşleşen (fingerprint.js > resolveLocators).
+// İlk locator tutmayıp başkası bulduysa cevapta fallback (adıma yazılacak uyarı) olur; bulunamazsa
+// { missing, tried } (denenenler). Oynatma sürerken bu sayfanın gönderdiği aksiyonları background
+// kaydetmez.
 //   settled : sayfa durulunca parmak izi
 //   locate  : elementin tıklanacak noktası (ekran dışındaysa önce kaydırılır), noktada başka
 //             bir katman var mı, türü; vurgu istenirse element o süre boyunca çerçevelenir.
@@ -937,7 +939,7 @@ function sendHover(el) {
 //   clipboardWatch / clipboardSeen : kopyala / kes kısayolundan önce izlemeye başla / sonra ne oldu
 //             (fingerprint.js > PANO); { operation, blocked } ya da null
 //   paste   : odaktaki elemente kayıttaki metinle 'paste' olayı (fingerprint.js > firePaste); { blocked }
-async function replayRequest({ op, target, selector, highlight, select, value, x, y, text, start, end, hidden }) {
+async function replayRequest({ op, target, selector, locators, preferred, label, highlight, select, value, x, y, text, start, end, hidden }) {
   if (op === 'settled') {
     await settled();
     return fingerprint();
@@ -957,12 +959,13 @@ async function replayRequest({ op, target, selector, highlight, select, value, x
     box.click(); // sayfanın kendi kodunun yaptığı gibi: 'click', 'input' ve 'change' olayları gider
     return { checked: box.checked };
   }
-  const found = replayElement(target, selector);
-  if (!found) {
+  const found = resolveLocators({ target, selector, locators, preferred, label }); // fingerprint.js
+  if (!found.el) {
     const box = op === 'locate' && hidden ? hiddenToggle(target, selector) : null;
-    return box ? { hidden: true, kind: 'check', checked: box.checked } : { missing: true };
+    return box ? { hidden: true, kind: 'check', checked: box.checked } : { missing: true, tried: found.tried };
   }
-  const { el, viaSelector } = found;
+  const { el } = found;
+  const fallback = found.note; // ilk locator tutmadı, başkasıyla bulundu: panel adıma uyarı yazar
   if (op === 'locate') {
     if (!clickPoint(el)) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     if (highlight) await flash(el, highlight);
@@ -971,47 +974,32 @@ async function replayRequest({ op, target, selector, highlight, select, value, x
     // Noktada başka bir katman (açılan menü, modal) varsa tıklama elemente ulaşmaz.
     const hit = document.elementFromPoint(point.x, point.y);
     const kind = el.tagName === 'SELECT' ? 'select' : el.type === 'checkbox' || el.type === 'radio' ? 'check' : 'fill';
-    return { ...point, covered: !(hit && el.contains(hit)), viaSelector, kind, checked: Boolean(el.checked) };
+    return { ...point, covered: !(hit && el.contains(hit)), fallback, kind, checked: Boolean(el.checked) };
   }
   if (op === 'focus') {
     el.focus();
     if (select && typeof el.select === 'function') el.select();
     else if (select && el.isContentEditable) getSelection().selectAllChildren(el);
-    return { viaSelector };
+    return { fallback };
   }
   if (op === 'choose') {
     el.value = String(value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { viaSelector };
+    return { fallback };
   }
-  if (op === 'select') return { selected: selectRecordedText(el, { text, start, end }), viaSelector };
+  if (op === 'select') return { selected: selectRecordedText(el, { text, start, end }), fallback };
   if (op === 'point') {
     const box = el.getBoundingClientRect();
     const within = (at, size) => Math.min(Math.max(at ?? size / 2, 0), Math.max(size - 1, 0));
     const point = { x: box.left + within(x, box.width), y: box.top + within(y, box.height) };
     if (point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight) return { missing: true };
-    return { ...point, viaSelector };
+    return { ...point, fallback };
   }
   return { error: `Bilinmeyen istek: ${op}` };
 }
 
-// viaSelector: kayıttaki hedef ekranda yoktu, selector'la bulundu (panel uyarır).
-function replayElement(target, selector) {
-  if (target?.index) {
-    const el = targetElement(target);
-    if (el) return { el, viaSelector: false };
-  }
-  if (!selector) return null;
-  let el = null;
-  try {
-    el = document.querySelector(selector);
-  } catch {
-    return null;
-  }
-  if (!el || !isDrawn(el)) return null;
-  return { el, viaSelector: Boolean(target?.index) };
-}
+// Element locator'larla bulunur: fingerprint.js > resolveLocators (runner da aynısını kullanır).
 
 // isDrawn (element çizilmiş mi) fingerprint.js > LOCATOR'LAR'dadır.
 

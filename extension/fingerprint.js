@@ -283,6 +283,51 @@ function locatorMatches({ kind, value }) {
   return all.filter(isDrawn);
 }
 
+// OYNATMADA ELEMENTİ BULMAK (panelde content.js > replayElement, runner'da lib/actions.js > elementOf):
+// locator'lar öncelik sırasıyla denenir, ilk TEKİL eşleşen kazanır. Birden fazla elementle eşleşen
+// locator elementi seçemez, atlanır. ref: aksiyonun { target, selector, locators, preferred, label }'ı.
+// preferred: kullanıcının oynatmada seçtiği locator türü (plan > C); varsa önce o denenir.
+// 'point' (ekrandaki nokta) yalnızca kullanıcı gösterdiyse vardır ve yalnızca ilk sıradaysa denenir.
+// Döner:
+//   { el, kind, first, note, tried }  bulundu. first: listedeki ilk locator mıydı; değilse note adıma
+//                                     yazılacak uyarıdır (hangileri tutmadı, hangisiyle bulundu, başka
+//                                     hangi locator'lar aynı elementi gösteriyor)
+//   { el: null, tried }               bulunamadı
+// tried: denenenler ve eşleşme sayıları, okunur metin ("tür + sıra 0, rol + ad 2, CSS 0").
+const LOCATOR_NAMES = { target: 'tür + sıra', testId: 'test id', id: 'id', role: 'rol + ad', label: 'etiket', name: 'name', text: 'yazı', css: 'CSS', point: 'nokta' };
+
+function resolveLocators(ref) {
+  const list = actionLocators(ref);
+  const tried = [];
+  const triedText = () => tried.map((t) => `${LOCATOR_NAMES[t.kind] ?? t.kind} ${t.matches}`).join(', ') || 'locator yok';
+  for (const [i, locator] of list.entries()) {
+    if (locator.kind === 'point' && i > 0) continue;
+    const found = locatorMatches(locator);
+    tried.push({ kind: locator.kind, matches: found.length });
+    if (found.length !== 1) continue;
+    const el = found[0];
+    if (i === 0) return { el, kind: locator.kind, first: true, note: null, tried: triedText() };
+    const failed = tried.slice(0, -1).map((t) => `${LOCATOR_NAMES[t.kind] ?? t.kind} (${t.matches} eşleşme)`).join(', ');
+    const agree = list.slice(i + 1).filter((l) => l.kind !== 'point' && locatorMatches(l).includes(el)).map((l) => LOCATOR_NAMES[l.kind] ?? l.kind);
+    const note = `"${ref.label ?? ''}": ${failed} ile bulunamadı, ${LOCATOR_NAMES[locator.kind] ?? locator.kind} ile bulundu`
+      + (agree.length ? ` (aynı elementi gösterenler: ${agree.join(', ')}).` : '.');
+    return { el, kind: locator.kind, first: false, note, tried: triedText() };
+  }
+  return { el: null, tried: triedText() };
+}
+
+// Aksiyonun locator listesi. Bu özellikten önce kaydedilmiş aksiyonda locators yoktur: liste
+// target ve selector'dan kurulur (önce tür + sıra, sonra CSS; eskiden de bu sırayla aranıyordu).
+function actionLocators({ locators, target, selector, preferred } = {}) {
+  const list = locators?.length ? [...locators] : [
+    ...(target?.index ? [{ kind: 'target', value: target }] : []),
+    ...(selector ? [{ kind: 'css', value: selector }] : []),
+  ];
+  const at = preferred ? list.findIndex((l) => l.kind === preferred) : -1;
+  if (at > 0) list.unshift(...list.splice(at, 1));
+  return list;
+}
+
 // Elementin rolü: role niteliği, yoksa etiketinden (HTML'in örtük rolleri, sık kullanılanlar).
 // Bilinmiyorsa boş: o elementin role locator'ı olmaz.
 function roleOf(el) {
