@@ -96,6 +96,9 @@ const seconds = (text, pattern) => { const found = pattern.exec(text ?? ''); ret
     const panel = await ctx.newPage();
     await panel.goto(`chrome-extension://${sw.url().split('/')[2]}/sidepanel/panel.html`);
     await sleep(500);
+    // Bu test yarıda kalan adımı ölçer: element bulunamayınca oynatma kullanıcıya sormasın (ask verilmezse adım
+    // düşer, bkz. replay.js > startReplay). Soru locator-fix ve dynamic-fail testlerinde.
+    await panel.evaluate(() => { askReplay = null; });
     const errors = [];
     panel.on('pageerror', (e) => { errors.push(String(e)); if (process.env.DEBUG) console.log('  panel hata:', String(e)); });
     panel.on('console', (m) => { if (m.type() === 'error') { errors.push(m.text()); if (process.env.DEBUG) console.log('  panel konsol:', m.text()); } });

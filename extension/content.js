@@ -38,6 +38,13 @@ const lastScrollPosition = new WeakMap([[document, { x: Math.round(scrollX), y: 
 // Kaydırma başladığındaki ekran: kaydırılan kutu -> edge set (bkz. onScroll).
 const scrollStartScreen = new WeakMap();
 
+// Kayıtta geçerli dinamik alanlar (fingerprint.js > dynamicScopes): aksiyon hedefinin sırası alanların
+// dışındaki elementlerle hesaplanır. Background her kayıtta storage'a yazar (background.js > save).
+chrome.storage.local.get('recordScopes').then(({ recordScopes }) => { dynamicScopes = recordScopes ?? []; }, () => { });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.recordScopes) dynamicScopes = changes.recordScopes.newValue ?? [];
+});
+
 
 // -----------------------------------------------------------------------------
 // 1) AKSİYON KAYDI
@@ -80,7 +87,7 @@ function onClick(event) {
   if (isFormField(el) || el.isContentEditable) return;
 
   const visible = interactableElements();
-  const click = { type: 'click', target: targetOf(el, visible), selector: cssSelector(el), label: visibleText(el) || el.tagName.toLowerCase() };
+  const click = { type: 'click', target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible), label: visibleText(el) || el.tagName.toLowerCase() };
   const screen = countElements(visible);
   const count = event.detail;
   if (count >= 2 && clickGesture?.el === el && clickGesture.time === lastSentTime) {
@@ -139,7 +146,7 @@ async function clickFromPanel(el, count = 1, bot = false) {
   }
   const visible = interactableElements();
   const screen = countElements(visible);
-  const click = { type: 'click', target: targetOf(target, visible), selector: cssSelector(target), label: visibleText(target) || target.tagName.toLowerCase() };
+  const click = { type: 'click', target: targetOf(target, visible), selector: cssSelector(target), ...locatorFields(target, visible), label: visibleText(target) || target.tagName.toLowerCase() };
   const action = count > 1 ? { ...click, type: 'multiclick', count, label: multiClickLabel(click.label, count), ...(bot && { bot: true }) } : click;
   send(action, screen, count > 1 ? { clickLabel: click.label } : {}); // önce aksiyon, sonra sayfanın tepkisi (onClick gibi)
   const mouseAt = { clientX: at.x, clientY: at.y };
@@ -252,7 +259,7 @@ function onMouseUp(event) {
 
 function sendSelection({ el, text, start, end }, screen, replaces) {
   send({
-    type: 'select', text, selector: cssSelector(el), label: `Select "${shortText(text)}"`,
+    type: 'select', text, selector: cssSelector(el), ...locatorFields(el), label: `Select "${shortText(text)}"`,
     ...(isFormField(el) && { target: targetOf(el) }),
     ...(start !== undefined && { start, end }),
   }, screen, replaces ? { replaces } : {});
@@ -323,7 +330,7 @@ function onScrollbar(el, event) {
 function dragStartOf(el, { x, y }) {
   const visible = interactableElements();
   return {
-    el, x, y, screen: countElements(visible), selector: cssSelector(el), name: dragName(el),
+    el, x, y, screen: countElements(visible), selector: cssSelector(el), fields: locatorFields(el, visible), name: dragName(el),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el, visible) }),
   };
 }
@@ -371,13 +378,13 @@ function sendDrag(start, under, x, y, native) {
   if (drop) {
     const box = drop.getBoundingClientRect();
     to = {
-      selector: cssSelector(drop), x: Math.round(x - box.left), y: Math.round(y - box.top),
+      selector: cssSelector(drop), ...locatorFields(drop), x: Math.round(x - box.left), y: Math.round(y - box.top),
       ...(drop.matches(INTERACTIVE) && { target: targetOf(drop) }),
     };
   }
   const signed = (n) => (n > 0 ? `+${n}` : String(n));
   send({
-    type: 'drag', ...(start.target && { target: start.target }), selector: start.selector, to, dx, dy, ...(native && { native: true }),
+    type: 'drag', ...(start.target && { target: start.target }), selector: start.selector, ...start.fields, to, dx, dy, ...(native && { native: true }),
     label: `Drag ${start.name} ` + (drop ? `→ ${dragName(drop)}` : `(${signed(dx)}, ${signed(dy)})`),
   }, start.screen);
 }
@@ -403,6 +410,7 @@ function onClipboard(event) {
   setTimeout(() => send({
     type: 'clipboard', operation, text, blocked: event.defaultPrevented,
     selector: el && el !== document.body ? cssSelector(el) : null,
+    ...(el && el !== document.body && locatorFields(el, visible)),
     ...(field && isFormField(field) && { target: targetOf(field, visible) }),
     label: text ? `${verb} "${shortText(text)}"` : `${verb} (boş)`,
   }, screen));
@@ -418,7 +426,7 @@ function onContextMenu(event) {
   const visible = interactableElements();
   const screen = countElements(visible);
   const action = {
-    type: 'contextmenu', selector: cssSelector(el),
+    type: 'contextmenu', selector: cssSelector(el), ...locatorFields(el, visible),
     label: 'Right click ' + ((isFormField(el) ? fieldName(el) : visibleText(el)) || el.tagName.toLowerCase()),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el, visible) }),
   };
@@ -457,7 +465,7 @@ function onFocusIn(event) {
   tabPress = null;
   const visible = interactableElements();
   send({
-    type: 'focus', selector: cssSelector(el),
+    type: 'focus', selector: cssSelector(el), ...locatorFields(el, visible),
     label: 'Focus ' + ((isFormField(el) ? fieldName(el) : visibleText(el)) || el.tagName.toLowerCase()),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el, visible) }),
   }, screen);
@@ -492,7 +500,7 @@ function onKeyDown(event) {
   const page = el === document.body || el === document.documentElement; // odakta bir element yok
   const action = key && {
     type: 'key', key, count: 1, label: 'Press ' + key,
-    ...(page ? { selector: null } : { target: targetOf(el, visible), selector: cssSelector(el) }),
+    ...(page ? { selector: null } : { target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible) }),
   };
   if (selecting || scrolling) return deferKey(event, action, countElements(visible), el);
   send(action, countElements(visible));
@@ -551,7 +559,7 @@ function recordEnter(el) {
   // Kayıttaki sıra "önce yaz, sonra Enter" olsun diye değeri burada kaydediyoruz.
   recordValue(el);
   const visible = interactableElements();
-  send({ type: 'enter', target: targetOf(el, visible), selector: cssSelector(el), label: 'Submit ' + fieldName(el) }, countElements(visible));
+  send({ type: 'enter', target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible), label: 'Submit ' + fieldName(el) }, countElements(visible));
 }
 
 // TUŞ AKSİYONU: metin değil, komut olan tuşlar kaydedilir. Bir alana yazılan metin harf harf
@@ -646,7 +654,7 @@ function onScrollEnd(event) {
 
   const direction = y !== previous.y ? (y > previous.y ? 'down' : 'up') : (x > previous.x ? 'right' : 'left');
   // selector null = sayfanın kendisi kaydırıldı (window.scrollTo); değilse kaydırılan kutu.
-  send({ type: 'scroll', selector: page ? null : cssSelector(box), x, y, label: 'Scroll ' + direction }, screenBefore);
+  send({ type: 'scroll', selector: page ? null : cssSelector(box), ...(!page && locatorFields(box)), x, y, label: 'Scroll ' + direction }, screenBefore);
 }
 
 // PENCERE BOYUTU: state yalnızca ekrana sığan elementlerden oluştuğu için sayfanın görünen
@@ -701,7 +709,7 @@ function recordValue(el) {
   const value = el.type === 'password' && MASK_PASSWORDS ? '******' : realValue;
   const verb = el.tagName === 'SELECT' ? 'Select' : el.type === 'checkbox' || el.type === 'radio' ? 'Check' : 'Fill';
   const visible = interactableElements();
-  send({ type: 'input', target: targetOf(el, visible), selector: cssSelector(el), value, label: verb + ' ' + fieldName(el) }, countElements(visible));
+  send({ type: 'input', target: targetOf(el, visible), selector: cssSelector(el), ...locatorFields(el, visible), value, label: verb + ' ' + fieldName(el) }, countElements(visible));
 }
 
 function fieldValue(el) {
@@ -906,7 +914,7 @@ function hoverTarget(el) {
 function sendHover(el) {
   const before = lastReported && JSON.parse(lastReported);
   send({
-    type: 'hover', selector: cssSelector(el),
+    type: 'hover', selector: cssSelector(el), ...locatorFields(el),
     label: 'Hover ' + ((isFormField(el) ? fieldName(el) : visibleText(el)) || el.tagName.toLowerCase()),
     ...(el.matches(INTERACTIVE) && { target: targetOf(el) }),
   }, before);
@@ -918,14 +926,20 @@ function sendHover(el) {
 // -----------------------------------------------------------------------------
 // Panel aksiyonları kullanıcının kendi tarayıcısında tekrar oynatırken sayfayla ilgili işleri
 // buraya sorar. Fare ve klavye olaylarını panel DevTools protokolüyle (chrome.debugger) kendisi
-// gönderir: gerçek kullanıcı olayı gibidir (isTrusted). Element runner'daki sırayla aranır:
-// önce kayıttaki hedef ("bu türün ekrandaki n'incisi"), yoksa CSS selector. Oynatma sürerken
-// bu sayfanın gönderdiği aksiyonları background kaydetmez.
+// gönderir: gerçek kullanıcı olayı gibidir (isTrusted). Element runner'daki kuralla aranır:
+// aksiyonun locator'ları öncelik sırasıyla, ilk tekil eşleşen (fingerprint.js > resolveLocators).
+// İlk locator tutmayıp başkası bulduysa cevapta fallback (adıma yazılacak uyarı) olur; bulunamazsa
+// { missing, tried } (denenenler). Oynatma sürerken bu sayfanın gönderdiği aksiyonları background
+// kaydetmez.
 //   settled : sayfa durulunca parmak izi
 //   locate  : elementin tıklanacak noktası (ekran dışındaysa önce kaydırılır), noktada başka
 //             bir katman var mı, türü; vurgu istenirse element o süre boyunca çerçevelenir.
 //             hidden: element ekranda yoksa gizli checkbox / radio da kabul edilir (bkz.
-//             hiddenToggle); cevap { hidden: true, kind: 'check', checked }, nokta yoktur
+//             hiddenToggle); cevap { hidden: true, kind: 'check', checked }, nokta yoktur.
+//             Element kullanıcının oynatmada gösterdiği noktayla bulunduysa (point locator'ı) nokta
+//             odur, elementin ortası değil; sayfa kaydırılmaz
+//   candidates / mark / adopt : element bulunamayınca panelin sorusu (ADAYLAR)
+//   pickPoint : kullanıcı sayfada tıklanacak yeri gösterir (NOKTA GÖSTERME); { x, y } | { cancelled }
 //   toggle  : gizli checkbox / radio'yu sayfanın içinden tıkla (el.click()); { checked }
 //   focus   : elemente odaklan; select ise içeriğini seç (yazılacak metin eskisinin yerine geçer)
 //   choose  : açılır listede değeri seç
@@ -936,7 +950,7 @@ function sendHover(el) {
 //   clipboardWatch / clipboardSeen : kopyala / kes kısayolundan önce izlemeye başla / sonra ne oldu
 //             (fingerprint.js > PANO); { operation, blocked } ya da null
 //   paste   : odaktaki elemente kayıttaki metinle 'paste' olayı (fingerprint.js > firePaste); { blocked }
-async function replayRequest({ op, target, selector, highlight, select, value, x, y, text, start, end, hidden }) {
+async function replayRequest({ op, target, selector, locators, preferred, label, profile, id, highlight, select, value, x, y, text, start, end, hidden, cancel }) {
   if (op === 'settled') {
     await settled();
     return fingerprint();
@@ -944,6 +958,15 @@ async function replayRequest({ op, target, selector, highlight, select, value, x
   if (op === 'clipboardWatch') return { watching: watchClipboard() };
   if (op === 'clipboardSeen') return { seen: clipboardSeen() };
   if (op === 'paste') return firePaste(document.activeElement, text);
+  if (op === 'candidates') return { candidates: findCandidates({ target, selector, locators, preferred, label }, profile) };
+  if (op === 'mark') return markCandidate(replayCandidates[id] ?? null);
+  if (op === 'adopt') {
+    const el = replayCandidates[id];
+    if (!el?.isConnected) return { missing: true };
+    markCandidate(null);
+    return locatorFields(el); // fingerprint.js: seçilen elementin bütün locator'ları ve tarifi
+  }
+  if (op === 'pickPoint') return pickPoint(Boolean(cancel));
   if (op === 'scroll') {
     const box = selector ? document.querySelector(selector) : window;
     if (!box) return { missing: true };
@@ -956,66 +979,120 @@ async function replayRequest({ op, target, selector, highlight, select, value, x
     box.click(); // sayfanın kendi kodunun yaptığı gibi: 'click', 'input' ve 'change' olayları gider
     return { checked: box.checked };
   }
-  const found = replayElement(target, selector);
-  if (!found) {
+  const found = resolveLocators({ target, selector, locators, preferred, label }); // fingerprint.js
+  if (!found.el) {
     const box = op === 'locate' && hidden ? hiddenToggle(target, selector) : null;
-    return box ? { hidden: true, kind: 'check', checked: box.checked } : { missing: true };
+    return box ? { hidden: true, kind: 'check', checked: box.checked } : { missing: true, tried: found.tried };
   }
-  const { el, viaSelector } = found;
+  const { el } = found;
+  const fallback = found.note; // ilk locator tutmadı, başkasıyla bulundu: panel adıma uyarı yazar
   if (op === 'locate') {
+    const kind = el.tagName === 'SELECT' ? 'select' : el.type === 'checkbox' || el.type === 'radio' ? 'check' : 'fill';
+    // Kullanıcının gösterdiği nokta: tıklama tam oraya (kaydırılmaz, nokta görünen alana göredir)
+    if (found.point) return { ...found.point, covered: false, fallback, kind, checked: Boolean(el.checked) };
     if (!clickPoint(el)) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     if (highlight) await flash(el, highlight);
     const point = clickPoint(el);
     if (!point) return { missing: true };
     // Noktada başka bir katman (açılan menü, modal) varsa tıklama elemente ulaşmaz.
     const hit = document.elementFromPoint(point.x, point.y);
-    const kind = el.tagName === 'SELECT' ? 'select' : el.type === 'checkbox' || el.type === 'radio' ? 'check' : 'fill';
-    return { ...point, covered: !(hit && el.contains(hit)), viaSelector, kind, checked: Boolean(el.checked) };
+    return { ...point, covered: !(hit && el.contains(hit)), fallback, kind, checked: Boolean(el.checked) };
   }
   if (op === 'focus') {
     el.focus();
     if (select && typeof el.select === 'function') el.select();
     else if (select && el.isContentEditable) getSelection().selectAllChildren(el);
-    return { viaSelector };
+    return { fallback };
   }
   if (op === 'choose') {
     el.value = String(value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { viaSelector };
+    return { fallback };
   }
-  if (op === 'select') return { selected: selectRecordedText(el, { text, start, end }), viaSelector };
+  if (op === 'select') return { selected: selectRecordedText(el, { text, start, end }), fallback };
   if (op === 'point') {
     const box = el.getBoundingClientRect();
     const within = (at, size) => Math.min(Math.max(at ?? size / 2, 0), Math.max(size - 1, 0));
     const point = { x: box.left + within(x, box.width), y: box.top + within(y, box.height) };
     if (point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight) return { missing: true };
-    return { ...point, viaSelector };
+    return { ...point, fallback };
   }
   return { error: `Bilinmeyen istek: ${op}` };
 }
 
-// viaSelector: kayıttaki hedef ekranda yoktu, selector'la bulundu (panel uyarır).
-function replayElement(target, selector) {
-  if (target?.index) {
-    const el = targetElement(target);
-    if (el) return { el, viaSelector: false };
-  }
-  if (!selector) return null;
-  let el = null;
-  try {
-    el = document.querySelector(selector);
-  } catch {
-    return null;
-  }
-  if (!el || !isDrawn(el)) return null;
-  return { el, viaSelector: Boolean(target?.index) };
+// Element locator'larla bulunur: fingerprint.js > resolveLocators (runner da aynısını kullanır).
+
+// ADAYLAR (hiçbir locator elementi bulamadı, panel kullanıcıya soruyor; plan > C). Adaylar
+// fingerprint.js > locatorCandidates'ten gelir; elementleri burada sırayla saklanır: panel bir adayın
+// üzerine gelince çerçevelenir ('mark'), seçilince elementin locator'ları yeniden çıkarılır ('adopt').
+// Panele giden: [{ id, label, score, reasons }]; id bu listedeki sıra.
+let replayCandidates = [];
+
+function findCandidates(ref, profile) {
+  const found = locatorCandidates(ref, profile);
+  replayCandidates = found.map((c) => c.el);
+  return found.map((c, id) => ({ id, label: candidateLabel(c.el), score: c.score, reasons: c.reasons })); // candidateLabel: fingerprint.js
 }
 
-// Element çizilmiş mi (display:none ya da içeriği gizlenmiş bir kutunun içinde değil)?
-function isDrawn(el) {
-  return el.getClientRects().length > 0 && el.checkVisibility?.() !== false;
+// NOKTA GÖSTERME (sorunun "Ekranda göster" seçeneği; önerilmez): sayfanın üstüne saydam bir katman
+// konur, kullanıcının tıklaması sayfaya ulaşmaz, yalnızca noktayı verir ({ x, y }, görünen alana göre
+// CSS pikseli). Esc ya da panelden vazgeçme (cancel): { cancelled: true }. Aynı anda tek katman olur.
+let pointPicker = null; // { layer, resolve }
+
+function pickPoint(cancel) {
+  if (pointPicker) finishPick({ cancelled: true });
+  if (cancel) return { cancelled: true };
+  const layer = document.createElement('div');
+  layer.style.cssText = 'position:fixed;inset:0;z-index:2147483647;cursor:crosshair;background:rgba(37,99,235,.08);';
+  const hint = document.createElement('div');
+  hint.textContent = 'Tıklanacak yere tıklayın (Esc: vazgeç)';
+  hint.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);padding:6px 12px;border-radius:6px;'
+    + 'background:#1e293b;color:#fff;font:13px/1.4 system-ui,sans-serif;pointer-events:none;';
+  layer.append(hint);
+  // Basma, bırakma ve tıklama sayfaya gitmez (katmanın hedefi katmandır; yukarı da kabarmaz).
+  const swallow = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'contextmenu']) layer.addEventListener(type, swallow);
+  layer.addEventListener('click', (event) => {
+    swallow(event);
+    finishPick({ x: event.clientX, y: event.clientY });
+  });
+  document.documentElement.append(layer);
+  return new Promise((resolve) => { pointPicker = { layer, resolve }; });
 }
+
+function finishPick(result) {
+  const picker = pointPicker;
+  pointPicker = null;
+  picker?.layer.remove();
+  picker?.resolve(result);
+}
+
+document.addEventListener('keydown', (event) => {
+  if (pointPicker && event.key === 'Escape') finishPick({ cancelled: true });
+}, true);
+
+// Adayın sayfada çerçevesi (el null: kaldır). Kaydırılmaz: ekranın dışındaysa çerçeve görünmez.
+// Çerçeve tıklamayı almaz; soru cevaplanınca kaldırılır (ekran görüntüsüne girmesin).
+let candidateFrame = null;
+
+function markCandidate(el) {
+  candidateFrame?.remove();
+  candidateFrame = null;
+  if (!el?.isConnected) return {};
+  const r = el.getBoundingClientRect();
+  candidateFrame = document.createElement('div');
+  candidateFrame.style.cssText = `position:fixed;left:${r.left - 4}px;top:${r.top - 4}px;width:${r.width + 8}px;height:${r.height + 8}px;`
+    + 'box-sizing:border-box;border:3px solid #2563eb;border-radius:6px;box-shadow:0 0 0 4px rgba(37,99,235,.3);'
+    + 'z-index:2147483647;pointer-events:none;';
+  document.documentElement.append(candidateFrame);
+  return {};
+}
+
+// isDrawn (element çizilmiş mi) fingerprint.js > LOCATOR'LAR'dadır.
 
 // GİZLİ CHECKBOX / RADIO: bazı siteler bir menünün ya da arama kutusunun açık / kapalı durumunu
 // ekranda hiç görünmeyen (display:none) bir checkbox'ta tutar (ör. Material for MkDocs: #__search,
@@ -1090,41 +1167,8 @@ function logState(action) {
 // YARDIMCILAR
 // -----------------------------------------------------------------------------
 
-// Elementi sayfada TEKİL olarak bulan bir CSS selector üretir.
-// Öncelik: #id > [data-testid] > [data-test] > [name] > [aria-label] > body'den yol
-// Sıralamanın sebebi: ilk sıradakiler sayfa tasarımı değişse de genelde sabit kalır.
-// Kütüphanenin her açılışta yeniden ürettiği id ve name kullanılmaz (fingerprint.js > isGeneratedId):
-// bir sonraki açılışta o selector hiçbir elementi bulmaz.
-function cssSelector(el) {
-  if (!document.body.contains(el)) return el.tagName.toLowerCase();
-
-  if (stableId(el.id) && isUnique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
-
-  for (const attr of ['data-testid', 'data-test', 'name', 'aria-label']) {
-    const value = el.getAttribute(attr);
-    if (!value || (attr === 'name' && isGeneratedId(value))) continue;
-    const selector = `${el.tagName.toLowerCase()}[${attr}="${value.replace(/"/g, '\\"')}"]`;
-    if (isUnique(selector)) return selector;
-  }
-
-  // Yedek plan: body'den elemana uzanan yol. Ör: "body > div:nth-of-type(2) > button"
-  const parts = [];
-  for (let node = el; node && node !== document.body; node = node.parentElement) {
-    let part = node.tagName.toLowerCase();
-    const sameTagSiblings = [...node.parentElement.children].filter((c) => c.tagName === node.tagName);
-    if (sameTagSiblings.length > 1) part += `:nth-of-type(${sameTagSiblings.indexOf(node) + 1})`;
-    parts.unshift(part);
-  }
-  return ['body', ...parts].join(' > ');
-}
-
-function isUnique(selector) {
-  try {
-    return document.querySelectorAll(selector).length === 1;
-  } catch {
-    return false;
-  }
-}
+// cssSelector (elementi tekil bulan CSS selector) fingerprint.js > LOCATOR'LAR'dadır: locator
+// listesi de onu kullanır.
 
 // Form alanının insan tarafından okunabilir adı: "Username", "Password"...
 function fieldName(el) {

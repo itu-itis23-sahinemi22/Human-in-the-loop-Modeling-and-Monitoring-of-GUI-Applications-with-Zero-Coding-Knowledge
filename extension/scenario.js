@@ -69,14 +69,15 @@ function runSubgraph(graph, runs) {
 // graph'tan yenile" denince yeniden alınır. Ekran görüntüleri kopyalanmaz (node id'siyle ana graph'tan
 // okunur). Önceki kopyadaki monitörler id'yle korunur. Background kaydederken, panel anında göstermek
 // için aynısını alır.
-// graph: { start, nodes, edges } (ana graph; start senaryonun başlangıcı)
+// graph: { start, nodes, edges, regions } (ana graph; start senaryonun başlangıcı; regions graph geneli
+// dinamik alanlar, node'unkiler node'larla gelir)
 function scenarioSnapshot(graph, previous = null) {
   const monitors = new Map([...(previous?.nodes ?? []), ...(previous?.edges ?? [])].map((x) => [x.id, x.monitors ?? []]));
   const copy = (item) => {
     const { screenshot, monitors: _, ...rest } = item;
     return { ...rest, monitors: monitors.get(item.id) ?? [] };
   };
-  return { start: graph.start, nodes: graph.nodes.map(copy), edges: graph.edges.map(copy), copied: Date.now() };
+  return { start: graph.start, nodes: graph.nodes.map(copy), edges: graph.edges.map(copy), regions: [...(graph.regions ?? [])], copied: Date.now() };
 }
 
 // Kopyadan sonra ana graph'ta değişenler, koşuların kullandığı kısımda (runSubgraph): silinen ya da
@@ -89,7 +90,7 @@ function snapshotDrift(graph, snapshot, runs = []) {
   const inCopy = new Set(snapshot.edges.map((e) => e.id));
   const added = graph.edges.filter((e) => runs.some((run) => run.includes(e.id)) && !inCopy.has(e.id))
     .map((e) => ({ kind: 'edge', id: e.id, name: e.name, change: 'eklendi' }));
-  const fields = { node: ['name', 'urlKey', 'elements'], edge: ['name', 'source', 'target', 'actions'] };
+  const fields = { node: ['name', 'urlKey', 'elements', 'regions'], edge: ['name', 'source', 'target', 'actions'] };
   const used = runSubgraph(snapshot, runs);
   const drift = [];
   for (const [kind, copied, live] of [['node', used.nodes, graph.nodes], ['edge', used.edges, graph.edges]]) {

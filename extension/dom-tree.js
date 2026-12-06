@@ -9,6 +9,15 @@
 //   panel → { type: 'DOM_TREE_HIGHLIGHT', id }  sayfa → { ok: true } | { gone: true }
 //   panel → { type: 'DOM_TREE_CLICK', id, count, bot }  sayfa → { label } | { choose } | { gone: true } | { error }
 //   panel → { type: 'DOM_TREE_CHOOSE', id, index }      sayfa → { label, unchanged? } | { gone: true } | { error }
+//   panel → { type: 'DOM_TREE_ADOPT', id }  sayfa → { label, locators, profile } | { gone: true }
+//   panel → { type: 'DOM_TREE_SCOPE', id }  sayfa → { scope, own, inside } | { scope: null } | { gone: true }
+//            "Dinamik alan olarak işaretle": satırın elementinin kapsam adı (fingerprint.js > scopeName);
+//            elementin kalıcı kimliği yoksa kimliği olan en yakın üst elementinki (own: false). inside: alanın
+//            içindeki etkileşimli element sayısı
+//   panel → { type: 'REGION_HIGHLIGHT', scope }  sayfa → { ok: true } | { gone: true }
+//            dinamik alanı (kapsam adıyla) çerçeveler; scope null: çerçeve kalkar
+//            oynatmanın sorusunda "Bu element": satırın elementinin locator'ları ve tarifi (fingerprint.js >
+//            locatorFields; plan > C, ağaçtan seç)
 // choose: tıklanan yer bir açılır listeydi; { label, options: [{ text, disabled, selected }] }. Panel
 // seçenekleri listeler, seçilenin sırası (index) DOM_TREE_CHOOSE ile gelir.
 // tree: [{ id, tag, text, key, interactive, children }]. id, elementin son ağaçtaki sırasıdır;
@@ -23,7 +32,7 @@
 //      altındaki içeriği birden fazla dala ayırıyorsa gösterilir; tek çocuklu zincirler katlanır.
 // iframe'lerin ve shadow DOM'un içi gösterilmez (content script yalnızca ana çerçevede çalışır).
 // fingerprint.js ve content.js ile aynı dünyada çalışır, onların tanımlarını kullanır (INTERACTIVE,
-// isInteractable, elementKey, visibleText, isFormField, fieldName); buradaki adlar onları ezmesin
+// isInteractable, elementKey, visibleText, isFormField, fieldName, locatorFields, candidateLabel); buradaki adlar onları ezmesin
 // diye dosyanın tamamı bir kapanış içindedir (monitor-probe.js gibi).
 // =============================================================================
 
@@ -174,6 +183,37 @@ function highlight(id) {
   return { ok: true };
 }
 
+// Kapsam adından element (scopeName'in tersi). Ad çoğu zaman geçerli bir CSS selector'dır ("section#news",
+// 'div[data-testid="feed"]'); değilse kimlikli elementler taranır.
+function scopeElement(scope) {
+  let found = [];
+  try {
+    found = [...document.querySelectorAll(scope)];
+  } catch { /* geçersiz selector: aşağıda taranır */ }
+  return found.find((el) => scopeName(el) === scope)
+    ?? [...document.querySelectorAll('[id], [data-testid], [data-test], [data-cy], [data-qa], [aria-label]')].find((el) => scopeName(el) === scope)
+    ?? null;
+}
+
+// "Dinamik alan olarak işaretle": satırın elementi ya da kimliği olan en yakın üst elementi.
+function scopeOf(el) {
+  for (let node = el; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const scope = scopeName(node);
+    if (scope) return { scope, own: node === el, inside: interactableElements().filter((x) => node.contains(x)).length };
+  }
+  return { scope: null };
+}
+
+function highlightScope(scope) {
+  const el = scope ? scopeElement(scope) : null;
+  if (!el) {
+    hideFrame();
+    return scope ? { gone: true } : { ok: true };
+  }
+  elements = [...elements, el]; // highlight id ile çalışır: elementi listenin sonuna ekle
+  return highlight(elements.length - 1);
+}
+
 function hideFrame() {
   if (frame) frame.box.style.display = 'none';
 }
@@ -195,7 +235,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return undefined; // yalnızca bu eklenti
   // Eklentinin başka bir isteği (node oluşturma, oynatma, monitör kontrolü) ekran görüntüsü
   // alabilir: çerçeve önce kalkar, görüntüye girmesin.
-  if (message?.type !== 'DOM_TREE_HIGHLIGHT') hideFrame();
+  if (message?.type !== 'DOM_TREE_HIGHLIGHT' && message?.type !== 'REGION_HIGHLIGHT') hideFrame();
   if (message?.type === 'DOM_TREE_CLICK') { // satırın elementine tıkla ve kaydet (content.js > clickFromPanel)
     const el = elements[message.id];
     if (!el?.isConnected) return void sendResponse({ gone: true });
@@ -208,6 +248,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse(el?.isConnected ? chooseFromPanel(el, message.index) : { gone: true });
     }
     if (message?.type === 'DOM_TREE') sendResponse(domTree());
+    if (message?.type === 'DOM_TREE_SCOPE') {
+      const el = elements[message.id];
+      sendResponse(el?.isConnected ? scopeOf(el) : { gone: true });
+    }
+    if (message?.type === 'REGION_HIGHLIGHT') sendResponse(highlightScope(message.scope ?? null));
+    if (message?.type === 'DOM_TREE_ADOPT') {
+      const el = elements[message.id];
+      sendResponse(el?.isConnected ? { label: candidateLabel(el), ...locatorFields(el) } : { gone: true });
+    }
     if (message?.type === 'DOM_TREE_HIGHLIGHT') sendResponse(highlight(message.id));
   } catch (error) {
     sendResponse({ error: error.message });

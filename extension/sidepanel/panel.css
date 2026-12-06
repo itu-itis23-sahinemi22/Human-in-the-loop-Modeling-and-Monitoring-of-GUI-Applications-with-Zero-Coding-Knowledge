@@ -862,6 +862,39 @@ dialog.alert .choice .hint {
   color: var(--muted);
 }
 
+/* Oynatmada soru: element bulunamadı, adaylardan biri seçilir (replay.js > askElement) */
+.ask-options {
+  margin: 6px 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.ask-options li {
+  margin: 4px 0;
+}
+
+.ask-options label {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.ask-options small {
+  display: block;
+  color: var(--muted);
+}
+
+/* Yazı gibi görünen buton (sorunun "ağaçtan seçin" / "ekranda gösterin" seçenekleri) */
+button.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--primary);
+  text-decoration: underline;
+}
+
 #replay-secrets .field input {
   font-family: inherit;
 }
@@ -874,4 +907,60 @@ dialog.alert .choice .hint {
   background: var(--border);
   font-size: 11px;
   text-align: center;
+}
+/* DİNAMİK ALANLAR: node detayındaki Alanlar ve Dinamik alanlar kartı (panel.js > DİNAMİK ALANLAR) */
+.regions-list {
+  margin: 4px 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.regions-list li {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.regions-list li:hover {
+  background: var(--highlight);
+}
+
+.regions-list code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.regions-list .muted {
+  flex: none;
+}
+
+.regions-list button {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.regions-list .dynamic {
+  color: var(--warn);
+}
+
+/* Kapsam sorusu: seçenekler alt alta */
+fieldset.choices {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+  border: none;
+  padding: 0;
+}
+
+/* Dinamik alandaki elemente aksiyon (fingerprint.js > targetOf > region) */
+.actions .dynamic-target {
+  color: var(--warn);
+  cursor: help;
 }

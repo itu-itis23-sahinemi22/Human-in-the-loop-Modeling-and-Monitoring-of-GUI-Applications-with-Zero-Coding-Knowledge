@@ -45,7 +45,9 @@ export function loadModel(file) {
   const settings = { ...DEFAULT_SETTINGS, ...model.properties.graphRecorder.settings };
   const broken = [...vertices.values()].find((v) => !stateCounts(v.elements, settings));
   if (broken) throw new Error(`${file}: "${broken.name}" node'unun parmak izi okunamadı.`);
-  return { name: model.name, format, settings, vertices, edges, start };
+  // Graph geneli dinamik alanlar (node'unkiler vertex'in regions'ında; settings.js > regionsOf)
+  const regions = model.properties.graphRecorder.regions ?? [];
+  return { name: model.name, format, settings, regions, vertices, edges, start };
 }
 
 // Yol: virgülle ayrılmış edge adları ya da id'leri ("e_Login,e_Cart") ya da bir dosya: JSON

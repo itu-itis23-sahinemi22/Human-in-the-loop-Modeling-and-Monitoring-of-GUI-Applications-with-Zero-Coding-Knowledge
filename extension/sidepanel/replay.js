@@ -31,18 +31,26 @@ const REPLAY_STOPPED = 'Oynatma durduruldu.';
 // actions }), nodes: id -> node, secrets: maskeli alanların değerleri (anahtar: hedefin türü ya da
 // selector; bkz. maskedKeys), onUpdate(replay): her adımda ve aksiyonda çağrılır.
 // scenario: oynatılan senaryo { id, graph } (graph: senaryonun kendi graph'ı; edges ve nodes
-// ondan alınır). Oynatma kullanmaz; replay.scenario'da durur, oynatmaya bağlanan kod (ör.
-// senaryoya özel monitörler) hangi senaryonun hangi graph'ının oynatıldığını buradan okur.
+// ondan alınır). Oynatma buradan yalnızca graph geneli dinamik alanları okur (graph.regions; ekran
+// karşılaştırması). replay.scenario'da durur, oynatmaya bağlanan kod (ör. senaryoya özel monitörler)
+// hangi senaryonun hangi graph'ının oynatıldığını buradan okur.
+// ask(question): kullanıcıya sorar, cevapla çözülen bir Promise döner. Verilmezse sorulmaz, adım düşer.
+//   - element bulunamadı (bkz. SORU): { choice: 'candidate', id } | { choice: 'element', fields } |
+//     { choice: 'point', x, y } | { choice: 'skip' } | { choice: 'stop' }
+//   - question.kind === 'region': doğrulama düştü, fark bir bölgenin içinde (bkz. ALAN ÖNERİSİ):
+//     { choice: 'region', where: 'node' | 'graph' } | { choice: 'no' } | { choice: 'stop' }
 // Döner: { stop(), done } ve done şuna çözülür:
 //   { status: passed | failed | stopped, endNodeId, tabId, steps: [{ edgeId, name, target,
 //     status: pending | running | passed | failed | stopped | skipped, error?, mismatch?,
-//     warnings, duration }] }
-function startReplay({ tabId, edges, nodes, settings, secrets, slow, scenario = null, onUpdate }) {
+//     warnings, duration }], fixes: [{ edgeId, index, label }] (soruyla düzeltilen aksiyonlar),
+//     regions: [{ nodeId, scopes }] (öneriyle eklenen dinamik alanlar; nodeId null: graph geneli) }
+function startReplay({ tabId, edges, nodes, settings, secrets, slow, scenario = null, ask = null, onUpdate }) {
   const replay = {
-    tabId, tabs: [tabId], settings, secrets, slow, scenario,
+    tabId, tabs: [tabId], settings, secrets, slow, scenario, ask, edges, nodes, question: null, fixes: [], regions: [],
     steps: edges.map((edge) => ({ edgeId: edge.id, name: edge.name, target: edge.target, status: 'pending', warnings: [] })),
     step: -1, action: -1, actionLabel: '',
     attached: new Set(), emulated: new Set(), opened: [], stopped: false, stopReason: null,
+    viewport: null, // oynatmanın kurduğu görünen alan; yeni açılan sekmeye de kurulur (bkz. fitViewport)
     update: () => onUpdate?.(replay),
   };
   replay.stop = (reason = REPLAY_STOPPED) => {
@@ -81,13 +89,17 @@ async function playRun(replay, edges, nodes) {
             await afterAction(replay);
           } catch (error) {
             if (replay.stopped) throw error;
+            if (error.skip) { // kullanıcı soruda "Aksiyonu atla" dedi
+              warnStep(step, error.message);
+              continue;
+            }
             throw new Error(`Aksiyon ${j + 1}/${edge.actions.length} ("${action.label}") oynatılamadı: ${error.message}`);
           }
         }
         Object.assign(replay, { action: -1, actionLabel: '' });
         replay.update();
         const verdict = await verify(replay, nodes.get(edge.target));
-        if (!verdict.ok) step.mismatch = verdict;
+        if (!verdict.ok) step.mismatch = { ...verdict, fallbacks: step.fallbacks ?? [] };
       } catch (error) {
         step.error = replay.stopped ? replay.stopReason : error.message;
       }
@@ -117,14 +129,19 @@ async function playRun(replay, edges, nodes) {
     endNodeId: broken ? null : edges.at(-1)?.target ?? null,
     tabId: replay.tabId,
     steps: replay.steps,
+    fixes: replay.fixes,
+    regions: replay.regions,
   };
 }
 
 // Edge set ve URL şablonu karşılaştırması (oynatmanın başında ve her edge'in sonunda).
 // diff: sayısı farklı her tür; expected node'daki, actual ekrandaki sayı.
-function compareScreen(node, screen, settings) {
-  const expected = stateCounts(node.elements, settings);
-  const actual = stateCounts(screen.elements, settings);
+// graphRegions: oynatılan graph'ın graph geneli dinamik alanları; node'unkiler node'dan (settings.js >
+// regionsOf). İki taraftan da aynı alanlar düşülür.
+function compareScreen(node, screen, settings, graphRegions = []) {
+  const regions = regionsOf({ regions: graphRegions }, node);
+  const expected = stateCounts(node.elements, settings, regions);
+  const actual = stateCounts(screen.elements, settings, regions);
   const diff = expected && actual ? diffCounts(expected, actual).map(({ key, a, b }) => ({ key, expected: a, actual: b })) : [];
   const url = urlKey(screen.url);
   return { ok: Boolean(expected && actual) && url === node.urlKey && diff.length === 0, url, expectedUrl: node.urlKey, diff, screen };
@@ -144,28 +161,49 @@ function compareScreen(node, screen, settings) {
 async function fitStart(replay, start) {
   if (!start?.viewport) return;
   const target = start.viewport;
-  const measure = async () => { await pause(replay, 200); return (await chrome.tabs.sendMessage(replay.tabId, { type: 'GET_FINGERPRINT' }, { frameId: 0 })).viewport; };
-  let now = await measure();
+  const now = await fitViewport(replay, target);
+  const step = replay.steps[0];
+  if (now.width !== target.width || now.height !== target.height) {
+    step.warnings.push(`Görünen alan tam tutturulamadı: "${start.name}" ${target.width}×${target.height} boyutunda kaydedildi, ulaşılan ${now.width}×${now.height}.`);
+  }
+  const check = compareScreen(start, await inPage(replay, { op: 'settled' }), replay.settings, replay.scenario?.graph?.regions);
+  if (!check.ok) step.warnings.push(`Oynatma başında ekran "${start.name}" node'una uymuyor: koşu doğru sonuç vermeyebilir.`);
+}
+
+// Aktif sekmenin görünen alanını target'a (node'daki biçim: { width, height, devicePixelRatio })
+// getirir (yukarıdaki 1. ve 2. adım) ve oynatmanın görünen alanı olarak saklar: oynatma sırasında
+// açılan sekmeye de aynısı kurulur (openTab; runner her sayfaya run.viewport'u kurar). Ulaşılan
+// görünen alanı döner.
+async function fitViewport(replay, target) {
+  replay.viewport = target;
+  let now = await measureViewport(replay);
   if (Math.abs(now.devicePixelRatio - target.devicePixelRatio) > 0.001) {
     const screenScale = now.devicePixelRatio / await chrome.tabs.getZoom(replay.tabId);
     await chrome.tabs.setZoom(replay.tabId, target.devicePixelRatio / screenScale);
-    now = await measure();
+    now = await measureViewport(replay);
   }
   const zoom = await chrome.tabs.getZoom(replay.tabId);
   let size = { width: Math.round(target.width * zoom), height: Math.round(target.height * zoom) };
   for (let attempt = 0; attempt < 3; attempt++) {
     await cdp(replay, 'Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 0, mobile: false });
     replay.emulated.add(replay.tabId);
-    now = await measure();
+    now = await measureViewport(replay);
     if (now.width === target.width && now.height === target.height) break;
     size = { width: size.width + Math.round((target.width - now.width) * zoom), height: size.height + Math.round((target.height - now.height) * zoom) };
   }
-  const step = replay.steps[0];
-  if (now.width !== target.width || now.height !== target.height) {
-    step.warnings.push(`Görünen alan tam tutturulamadı: "${start.name}" ${target.width}×${target.height} boyutunda kaydedildi, ulaşılan ${now.width}×${now.height}.`);
+  return now;
+}
+
+// Sayfanın görünen alanı (content.js > GET_FINGERPRINT). Yeni açılmış sekmede content.js henüz
+// yüklenmemiş olabilir: timeout boyunca tekrar sorulur.
+async function measureViewport(replay) {
+  const deadline = Date.now() + REPLAY_TIMEOUT_MS;
+  for (;;) {
+    await pause(replay, 200);
+    const page = await chrome.tabs.sendMessage(replay.tabId, { type: 'GET_FINGERPRINT' }, { frameId: 0 }).catch(() => null);
+    if (page?.viewport) return page.viewport;
+    if (Date.now() > deadline) throw new Error('sayfanın görünen alanı ölçülemedi (sayfaya ulaşılamadı).');
   }
-  const check = compareScreen(start, await inPage(replay, { op: 'settled' }), replay.settings);
-  if (!check.ok) step.warnings.push(`Oynatma başında ekran "${start.name}" node'una uymuyor: koşu doğru sonuç vermeyebilir.`);
 }
 
 // BAŞLANGIÇ NODE'UNUN ADRESİNE GİTMEK (uyarı kartındaki "Başlangıç node'una dön"). Sekme adrese
@@ -232,10 +270,12 @@ async function playAction(replay, action, step) {
     case 'history': return history(replay, action);
     case 'reload': return navigate(replay, () => chrome.tabs.reload(replay.tabId));
     case 'resize': return resize(replay, action.viewport);
-    case 'zoom': return chrome.tabs.setZoom(replay.tabId, action.zoom);
+    case 'zoom':
+      if (action.viewport) replay.viewport = action.viewport; // sonra açılan sekme bu boyutta açılsın
+      return chrome.tabs.setZoom(replay.tabId, action.zoom);
     // Ekranı değiştiren bekleme biraz geç sonuçlansa da doğrulamadaki tekrar deneme onu yakalar.
     case 'wait': return pause(replay, action.ms);
-    case 'tab': return tab(replay, action);
+    case 'tab': return tab(replay, action, step);
     case 'select': return selectText(replay, action, step);
     case 'drag': return drag(replay, action, step);
     case 'clipboard': return clipboard(replay, action, step);
@@ -306,7 +346,7 @@ async function selectText(replay, action, step) {
   for (;;) {
     const result = await inPage(replay, { op: 'select', ...ref(action), text: action.text, start: action.start, end: action.end });
     if (!result.missing) {
-      if (result.viaSelector) warnSelector(action, step);
+      if (result.fallback) warnStep(step, result.fallback);
       if (!result.selected) warnStep(step, `"${action.label}": seçilen metin sayfada bulunamadı; seçim kurulmadı.`);
       return;
     }
@@ -316,25 +356,183 @@ async function selectText(replay, action, step) {
 }
 
 // Elementin tıklanacak noktası ve türü. Element sayfa durulduktan sonra da gelebilir ya da bir
-// süre başka bir katmanın altında kalabilir: timeout boyunca tekrar denenir. Kayıttaki hedef yok
-// ama selector bulduysa uyarılır. flash: yavaş oynatmada vurgulansın mı. hidden: gizli checkbox /
+// süre başka bir katmanın altında kalabilir: timeout boyunca tekrar denenir. Element aksiyonun
+// locator'larıyla, öncelik sırasıyla bulunur (fingerprint.js > resolveLocators); ilk locator tutmayıp
+// başkası bulduysa adıma uyarı yazılır (fallback). flash: yavaş oynatmada vurgulansın mı. hidden: gizli checkbox /
 // radio da kabul edilir (yalnızca doldurma; bkz. checkHidden); o zaman cevapta nokta yoktur.
 async function locate(replay, action, step, flash = true, hidden = false) {
-  const deadline = Date.now() + REPLAY_TIMEOUT_MS;
+  let deadline = Date.now() + REPLAY_TIMEOUT_MS;
   for (;;) {
     const found = await inPage(replay, { op: 'locate', ...ref(action), highlight: flash && replay.slow ? REPLAY_FLASH_MS : 0, hidden });
     if (found.hidden) return found;
     if (!found.missing && !found.covered) {
-      if (found.viaSelector) warnSelector(action, step);
+      if (found.fallback) {
+        warnStep(step, found.fallback);
+        // Doğrulama düşerse "yanlış elemente tıklamış olabiliriz" notu için (bkz. ALAN ÖNERİSİ)
+        step.fallbacks = [...new Set([...(step.fallbacks ?? []), action.label])];
+      }
+      const dynamic = dynamicTargetNote(action); // settings.js: dinamik alandaki elemente
+      if (dynamic) warnStep(step, dynamic);
       return found;
     }
     if (Date.now() > deadline) {
       const target = action.target ? `${action.target.key} #${action.target.index}` : 'hedef yok';
       if (found.covered) throw new Error(`element başka bir katmanın altında (${target}).`);
-      throw new Error(`element bulunamadı (${target}, selector: ${action.selector ?? 'yok'}).`);
+      if (!replay.ask) throw new Error(`element bulunamadı (denenenler: ${found.tried ?? 'yok'}).`);
+      await askElement(replay, action, step, found.tried); // seçilen adayla locator'lar güncellendi
+      deadline = Date.now() + REPLAY_TIMEOUT_MS;
+      continue;
     }
     await pause(replay, 200);
   }
+}
+
+// SORU (plan > C): hiçbir locator elementi tekil bulamadı. Oynatma durur, panel sorar; cevaptan sonra
+// koşu kaldığı yerden sürer:
+//   - aday: sayfadaki adaylar (fingerprint.js > locatorCandidates; content.js > ADAYLAR). Seçilenin
+//     locator'ları yeniden çıkarılır (o tek aksiyonu yeniden kaydetmek gibi), aksiyon hem burada (oynatılan
+//     kopya) hem ana graph'ta güncellenir (background.js > setLocators); element yeniden aranır.
+//   - ağaçtan seç: "Ekrandaki elementler" kartında bir satır (sidepanel/dom-tree.js > pickTreeElement);
+//     adaydaki gibi, locator'lar o elementten.
+//   - ekranda göster (önerilmez): kullanıcının sayfada tıkladığı nokta 'point' locator'ı olarak öne geçer
+//     (pointFields); bundan sonraki her oynatmada adıma "koordinatla tıklandı" uyarısı yazılır.
+//   - atla: aksiyon oynatılmaz, adıma uyarı yazılır, sıradaki aksiyona geçilir (playRun).
+//   - durdur: oynatma durur.
+// Cevap beklenirken oynatma durdurulursa (Durdur, hata ayıklama çubuğunda "İptal") soru kapanır.
+async function askElement(replay, action, step, tried) {
+  const { candidates } = await inPage(replay, { op: 'candidates', ...ref(action), profile: action.profile });
+  replay.question = { label: action.label, tried, candidates, note: await scopeNote(replay, action) };
+  replay.update();
+  let answer;
+  try {
+    answer = await Promise.race([replay.ask(replay.question), untilStopped(replay)]);
+  } finally {
+    replay.question = null;
+    // Adayın çerçevesi ve nokta gösterme katmanı sayfada kalmasın. Doğrudan gönderilir (inPage değil):
+    // oynatma durdurulduysa inPage hiç göndermezdi.
+    const tidy = (request) => chrome.tabs.sendMessage(replay.tabId, { type: 'REPLAY', ...request }, { frameId: 0 }).catch(() => { });
+    await tidy({ op: 'mark', id: null });
+    await tidy({ op: 'pickPoint', cancel: true });
+    replay.update();
+  }
+  checkStopped(replay);
+  if (answer?.choice === 'skip') {
+    throw Object.assign(new Error(`"${action.label}": element bulunamadı (denenenler: ${tried ?? 'yok'}); aksiyon atlandı.`), { skip: true });
+  }
+  let fields;
+  if (answer?.choice === 'candidate') {
+    fields = await inPage(replay, { op: 'adopt', id: answer.id });
+    if (fields.missing) throw new Error('seçilen element artık sayfada yok.');
+  } else if (answer?.choice === 'element') {
+    fields = answer.fields; // ağaçtan seçilen (sidepanel/dom-tree.js > pickTreeElement)
+  } else if (answer?.choice === 'point') {
+    fields = pointFields(action, answer);
+  } else {
+    replay.stop(`Oynatma durduruldu: "${action.label}" elementi bulunamadı.`);
+    checkStopped(replay);
+  }
+  const edge = replay.edges[replay.step];
+  const index = replay.action;
+  const fixed = withLocators(action, fields); // settings.js
+  const saved = await chrome.runtime.sendMessage({
+    type: 'SET_LOCATORS', edgeId: edge.id, index, time: action.time,
+    locators: fixed.locators, profile: fixed.profile, preferred: fixed.preferred,
+  }).catch((error) => ({ error: error.message }));
+  for (const key of Object.keys(action)) delete action[key];
+  Object.assign(action, fixed); // oynatılan kopyadaki aksiyon da (koşu yeni locator'larla sürer)
+  replay.fixes.push({ edgeId: edge.id, index, label: action.label });
+  const what = answer.choice === 'point' ? 'gösterdiğiniz nokta' : 'seçtiğiniz element';
+  warnStep(step, saved?.error
+    ? `"${action.label}": ${what} kullanıldı, ama ana graph'a yazılamadı (${saved.error}).`
+    : answer.choice === 'point'
+      ? `"${action.label}": element bulunamadı; gösterdiğiniz nokta kaydedildi, aksiyon bundan sonra önce bu noktayla (koordinatla) oynatılır.`
+      : `"${action.label}": element bulunamadı; seçtiğiniz element kullanıldı ve aksiyonun locator'ları güncellendi.`);
+}
+
+// Sorudaki not (plan > E.4): elementin kayıttaki kapsamlarından (profile.scopes) birinde, edge'in çıktığı
+// node'un kaydına göre sayılar değiştiyse o bölge dinamik olabilir (element bu yüzden bulunamamış olabilir).
+// Yoksa null.
+async function scopeNote(replay, action) {
+  const source = replay.nodes.get(replay.edges[replay.step]?.source);
+  const scopes = action.profile?.scopes ?? [];
+  if (!source?.elements || !scopes.length) return null;
+  const regions = regionsOf({ regions: replay.scenario?.graph?.regions }, source);
+  const screen = await inPage(replay, { op: 'settled' });
+  // İçten dışa: değişen en içteki bölge
+  for (const scope of [...scopes].reverse().filter((s) => !regions.includes(s))) {
+    const changes = insideChanges(source.elements, screen.elements, replay.settings, [scope], regions); // settings.js
+    if (changes.length) return `${regionSuggestionText({ scopes: [scope], changes })} (Ekrandaki elementler kartında sağ tık.)`;
+  }
+  return null;
+}
+
+// ALAN ÖNERİSİ (plan > E): edge'in sonunda varılan ekran beklenen node'la tutmadı, ama URL şablonu aynı ve
+// fark kimlikli bir bölgenin içinde toplanmış (settings.js > regionSuggestion). Oynatma durur, panel sorar:
+// "Burası dinamik olabilir, dinamik alan olarak kaydedeyim mi?" (bölge sayfada çerçevelenir). Evet: alan
+// kapsamıyla (bu node / bütün graph) ana graph'a eklenir (SET_REGIONS, add; geri alınabilir) ve oynatılan
+// kopyaya da; doğrulama tekrarlanır, geçerse koşu sürer. Hayır: adım bugünkü gibi düşer, öneri sonuçta kalır.
+// Döner: yeni doğrulama sonucu (düşerse suggestion'lı).
+async function askRegion(replay, node, verdict, step) {
+  if (verdict.url !== verdict.expectedUrl || !node?.elements) return verdict;
+  const graph = replay.scenario?.graph;
+  const regions = regionsOf({ regions: graph?.regions }, node);
+  const suggestion = regionSuggestion(node.elements, verdict.screen.elements, replay.settings, regions);
+  if (!suggestion) return verdict;
+  const failed = { ...verdict, suggestion: { ...suggestion, text: regionSuggestionText(suggestion) } };
+  if (!replay.ask) return failed;
+  replay.question = { kind: 'region', node: node.name, ...failed.suggestion, fallbacks: step.fallbacks ?? [] };
+  replay.update();
+  let answer;
+  const asked = Date.now();
+  try {
+    answer = await Promise.race([replay.ask(replay.question), untilStopped(replay)]);
+  } finally {
+    replay.waited = (replay.waited ?? 0) + Date.now() - asked; // cevap beklemesi süre monitörlerine sayılmaz
+    replay.question = null;
+    chrome.tabs.sendMessage(replay.tabId, { type: 'REGION_HIGHLIGHT', scope: null }, { frameId: 0 }).catch(() => { });
+    replay.update();
+  }
+  checkStopped(replay);
+  if (answer?.choice === 'stop') {
+    replay.stop(`Oynatma durduruldu: "${node.name}" ekranı tutmadı.`);
+    checkStopped(replay);
+  }
+  if (answer?.choice !== 'region') return failed;
+  const toGraph = answer.where === 'graph';
+  const saved = await chrome.runtime.sendMessage({ type: 'SET_REGIONS', nodeId: toGraph ? null : node.id, add: true, regions: suggestion.scopes })
+    .catch((error) => ({ error: error.message }));
+  // Oynatılan kopya (koşu bu alanlarla sürer; bitince kopya ana graph'tan yenilenir)
+  const add = (list) => [...new Set([...(list ?? []), ...suggestion.scopes])];
+  if (toGraph && graph) graph.regions = add(graph.regions);
+  else node.regions = add(node.regions);
+  replay.regions.push({ nodeId: toGraph ? null : node.id, scopes: suggestion.scopes });
+  const where = toGraph ? "graph'ın bütün node'ları" : `"${node.name}" node'u`;
+  warnStep(step, saved?.error
+    ? `Dinamik alan (${suggestion.scopes.join(', ')}) bu oynatmada kullanıldı, ama ana graph'a yazılamadı (${saved.error}).`
+    : `Dinamik alan eklendi (${where}): ${suggestion.scopes.join(', ')}; doğrulama alan düşülerek tekrarlandı.`);
+  const again = await verifyScreen(replay, node);
+  return again.ok ? again : { ...again, suggestion: failed.suggestion };
+}
+
+// Kullanıcının ekranda gösterdiği nokta (sorunun "Ekranda göster" seçeneği; önerilmez): 'point' locator'ı
+// listenin başına eklenir ve öncelikli olur (preferred); kayıttaki locator'lar listede kalır. Tarif aynı
+// kalır (nokta bir elementi anlatmaz). Locator'ları olmayan eski kayıtta liste target ve selector'dan.
+function pointFields(action, { x, y }) {
+  const old = action.locators?.length ? action.locators : [
+    ...(action.target?.index ? [{ kind: 'target', value: action.target }] : []),
+    ...(action.selector ? [{ kind: 'css', value: action.selector }] : []),
+  ];
+  return {
+    locators: [{ kind: 'point', value: { x: Math.round(x), y: Math.round(y) }, matches: 1 }, ...old.filter((l) => l.kind !== 'point')],
+    profile: action.profile,
+    preferred: 'point',
+  };
+}
+
+// Oynatma durdurulunca çözülür (soru beklerken Durdur ya da "İptal").
+async function untilStopped(replay) {
+  while (!replay.stopped) await new Promise((resolve) => setTimeout(resolve, 200));
+  return { choice: 'stop' };
 }
 
 async function focus(replay, action, step) {
@@ -343,12 +541,9 @@ async function focus(replay, action, step) {
   if (result.missing) throw new Error('element odaklanamadı.');
 }
 
-function ref({ target, selector }) {
-  return { target, selector };
-}
-
-function warnSelector(action, step) {
-  warnStep(step, `"${action.label}": hedef (${action.target.key} #${action.target.index}) ekranda yok, selector kullanıldı (${action.selector}).`);
+// Elementi bulmak için sayfaya gidenler (content.js > replayRequest).
+function ref({ target, selector, locators, preferred, label }) {
+  return { target, selector, locators, preferred, label };
 }
 
 // Kayıttaki değer alanın türüne göre: açılır liste (seçenek değeri), checkbox / radio (işaretli
@@ -415,6 +610,7 @@ async function navigate(replay, go) {
 async function resize(replay, viewport) {
   await cdp(replay, 'Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 0, mobile: false });
   replay.emulated.add(replay.tabId);
+  replay.viewport = { ...replay.viewport, ...viewport }; // sonra açılan sekme bu boyutta açılsın
 }
 
 
@@ -422,8 +618,8 @@ async function resize(replay, viewport) {
 // SEKMELER (runner/lib/actions.js > SEKMELER ile aynı kural: sekme adresiyle bulunur)
 // -----------------------------------------------------------------------------
 
-async function tab(replay, action) {
-  if (action.operation === 'open') return openTab(replay, action);
+async function tab(replay, action, step) {
+  if (action.operation === 'open') return openTab(replay, action, step);
   if (action.operation === 'switch') {
     if (sameAddress((await chrome.tabs.get(replay.tabId)).url, action.url)) return;
     return activate(replay, await otherTab(replay, action));
@@ -437,7 +633,10 @@ async function tab(replay, action) {
 
 // Sayfanın açtığı sekme önceki aksiyonla açılmıştır (henüz oynatmaya katılmamış, açılan ilk
 // sekme). Kullanıcının açtığı sekme yenidir; kayıttaki adrese gidilir.
-async function openTab(replay, { by, url, label }) {
+// Yeni sekme de oynatmanın görünen alanına getirilir (fitViewport): getirilmezse pencerenin kendi
+// boyutunda açılır; kayıttan farklıdır (oynatmada üstte hata ayıklama çubuğu durur, yan panel
+// kapalı olabilir) ve ekrana sığan elementler değişir, adım doğrulamada kalır.
+async function openTab(replay, { by, url, label }, step) {
   let id;
   if (by === 'page') {
     const deadline = Date.now() + REPLAY_TIMEOUT_MS;
@@ -450,6 +649,12 @@ async function openTab(replay, { by, url, label }) {
   }
   await activate(replay, id);
   await loaded(replay);
+  const target = replay.viewport;
+  if (!target) return;
+  const now = await fitViewport(replay, target);
+  if (now.width !== target.width || now.height !== target.height) {
+    warnStep(step, `"${label}": görünen alan yeni sekmede tam tutturulamadı: ${target.width}×${target.height} olmalıydı, ulaşılan ${now.width}×${now.height}.`);
+  }
 }
 
 async function activate(replay, id) {
@@ -569,9 +774,9 @@ async function drag(replay, action, step) {
 
 async function dropPoint(replay, action, step, from) {
   if (action.to) {
-    const found = await inPage(replay, { op: 'point', ...ref(action.to), x: action.to.x, y: action.to.y });
+    const found = await inPage(replay, { op: 'point', ...ref({ ...action.to, label: `${action.label} (bırakılacak yer)` }), x: action.to.x, y: action.to.y });
     if (!found.missing) {
-      if (found.viaSelector) warnStep(step, `"${action.label}": bırakılacak yer (${action.to.target.key} #${action.to.target.index}) ekranda yok, selector kullanıldı (${action.to.selector}).`);
+      if (found.fallback) warnStep(step, found.fallback);
       return { x: found.x, y: found.y };
     }
     warnStep(step, `"${action.label}": bırakılacak yer ekranda bulunamadı; kayıttaki mesafe (${action.dx}, ${action.dy}) kullanıldı.`);
@@ -704,12 +909,19 @@ async function afterAction(replay) {
   if (replay.slow) await pause(replay, REPLAY_PAUSE_MS);
 }
 
-// Varılan ekran beklenen node mu? Sayfa geç yüklenebilir: eşleşene kadar timeout boyunca.
+// Varılan ekran beklenen node mu? Tutmazsa ve fark bir bölgenin içindeyse sorulur (askRegion); monitörler
+// (monitor-run.js, verify'ı sarmalar) sorudan sonraki sonuca bakar.
 async function verify(replay, node) {
+  const result = await verifyScreen(replay, node);
+  return result.ok ? result : askRegion(replay, node, result, replay.steps[replay.step]);
+}
+
+// Sayfa geç yüklenebilir: eşleşene kadar timeout boyunca.
+async function verifyScreen(replay, node) {
   const deadline = Date.now() + REPLAY_TIMEOUT_MS;
   for (;;) {
     const screen = await inPage(replay, { op: 'settled' });
-    const result = compareScreen(node, screen, replay.settings);
+    const result = compareScreen(node, screen, replay.settings, replay.scenario?.graph?.regions);
     if (result.ok || Date.now() > deadline) return result;
     await pause(replay, 500);
   }

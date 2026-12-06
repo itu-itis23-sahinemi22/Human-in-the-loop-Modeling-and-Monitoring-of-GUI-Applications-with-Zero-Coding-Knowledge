@@ -199,6 +199,8 @@ function render() {
   renderDetails();
   renderBuffer();
   renderUndo();
+  renderRegions();
+  renderRegionMerge();
 }
 
 function renderStatus() {
@@ -454,6 +456,7 @@ function renderDetails() {
   $('details-shot').hidden = !shot;
   if (shot) $('details-shot').src = shot;
   $('details-noshot').hidden = !node || Boolean(shot);
+  renderDetailsRegions(node, readOnly);
   $('details-actions').replaceChildren(...(edge ? (readOnly ? edge.actions.map(actionItem) : editableActionItems(edge)) : []));
   $('details-actions-head').hidden = !edge;
   if (edge) applyActionFilter($('details-actions'), edge.actions, 'details', renderDetails);
@@ -477,8 +480,9 @@ let mergeSourceId = null;
 
 function mergeIssue(a, b) {
   if (a.urlKey !== b.urlKey) return 'URL şablonu farklı';
-  const ca = stateCounts(a.elements, settings);
-  const cb = stateCounts(b.elements, settings);
+  const regions = [...new Set([...regionsOf(state, a), ...(b.regions ?? [])])]; // background.js > mergeRegions
+  const ca = stateCounts(a.elements, settings, regions);
+  const cb = stateCounts(b.elements, settings, regions);
   if (!ca || !cb) return 'eski kayıt biçimi: karşılaştırılamaz';
   return sameCounts(ca, cb) ? null : "edge set farklı: " + countMismatch(ca, cb);
 }
@@ -528,7 +532,8 @@ $('merge-options').onchange = () => {
   $('merge-keep').hidden = false;
 
   // Edge set'ler yalnızca Ayarlar'da kapalı türler yüzünden mi eşit? (tüm türlerle karşılaştır)
-  const all = [stateCounts(node.elements, DEFAULT_SETTINGS), stateCounts(other.elements, DEFAULT_SETTINGS)];
+  const regions = [...new Set([...regionsOf(state, node), ...(other.regions ?? [])])];
+  const all = [stateCounts(node.elements, DEFAULT_SETTINGS, regions), stateCounts(other.elements, DEFAULT_SETTINGS, regions)];
   const hidden = all.every(Boolean) && !sameCounts(...all) ? countMismatch(...all) : null;
   $('merge-warnings').replaceChildren(...(hidden ? [Object.assign(document.createElement('li'), {
     textContent: `Edge set'ler yalnızca Ayarlar'da kapalı türler yüzünden eşit (${hidden}). O türler tekrar açılırsa fark geri gelir ama node tek kalır.`,
@@ -538,6 +543,175 @@ $('merge-options').onchange = () => {
 
 $('btn-merge').onclick = () => openMergeDialog(nodeById(selectedId));
 $('btn-merge-cancel').onclick = () => $('merge-dialog').close();
+
+
+// -----------------------------------------------------------------------------
+// DİNAMİK ALANLAR (plan > D; background.js > DİNAMİK ALANLAR; docs/03 > Dinamik alanlar)
+// -----------------------------------------------------------------------------
+// İçeriği veri gibi değişen bölge (haber listesi): içindeki elementler state'e girmez. Üç yerden eklenir:
+//   - Ekrandaki elementler kartında satıra sağ tık > "Dinamik alan olarak işaretle…" (dom-tree.js)
+//   - node detayındaki Alanlar listesi: node'un kaydındaki kimlikli bölgeler (sayfa gerekmez)
+//   - (6. adım) koşu düşünce öneri
+// Her seferinde kapsam sorulur: yalnızca bu node (varsayılan) ya da graph'ın bütün node'ları. Kayıt ekranı
+// henüz bir node değilse (bekleyen aksiyon var) "bu node" oluşturulacak node'dur. Alan eklenince birebir
+// aynı hale gelen node'lar için birleştirme önerilir (kendiliğinden birleştirilmez).
+let regionAsk = null;   // kapsam penceresi açıkken: { scope, target }
+let regionMerge = null; // önerilen birleştirme: [nodeId, nodeId]
+
+// Kayıt ekranının node'u: bekleyen aksiyon yoksa şu anki node, varsa (ya da henüz node yoksa) bu ekrandan
+// oluşturulacak node. Kayıt yoksa null.
+function screenRegionTarget() {
+  if (state.tabId === null) return null;
+  const current = nodeById(state.currentNodeId);
+  if (current && !state.buffer.length) return { nodeId: current.id, name: `"${current.name}" node'u` };
+  return { next: true, name: 'bu ekrandan oluşturulacak node' };
+}
+
+// target: { nodeId, name } | { next: true, name } | null (yalnızca graph geneli seçilebilir). note: ek bilgi.
+function openRegionDialog(scope, target, note = '') {
+  regionAsk = { scope, target };
+  $('region-dialog-text').textContent = `"${scope}" dinamik alan olsun mu? İçindeki elementler state'e girmez.`;
+  $('region-dialog-note').textContent = note;
+  $('region-dialog-note').hidden = !note;
+  const [nodeChoice, graphChoice] = ['node', 'graph'].map((v) => document.querySelector(`input[name="region-where"][value="${v}"]`));
+  nodeChoice.disabled = !target;
+  nodeChoice.checked = Boolean(target);
+  graphChoice.checked = !target;
+  $('region-where-node').textContent = target ? `Yalnızca ${target.name} (önerilen)` : 'Yalnızca bu node (bu sekme kaydedilen ekran değil)';
+  $('region-dialog').showModal();
+}
+
+$('btn-region-ok').onclick = async () => {
+  const ask = regionAsk;
+  regionAsk = null;
+  $('region-dialog').close();
+  if (!ask) return;
+  const graph = document.querySelector('input[name="region-where"]:checked')?.value === 'graph';
+  await changeRegions(graph ? null : ask.target, (list) => [...list, ask.scope]);
+};
+$('btn-region-cancel').onclick = () => {
+  regionAsk = null;
+  $('region-dialog').close();
+};
+
+// Hedefin şu anki alan listesi (target null: graph geneli)
+function regionListOf(target) {
+  if (target?.next) return state.nextRegions ?? [];
+  if (target?.nodeId) return nodeById(target.nodeId)?.regions ?? [];
+  return state.regions ?? [];
+}
+
+// change(list) yeni listeyi döner. Cevapta yeni aynılaşan node'lar varsa ilk çift önerilir.
+async function changeRegions(target, change) {
+  const response = await send({ type: 'SET_REGIONS', nodeId: target?.nodeId ?? null, next: Boolean(target?.next), regions: change(regionListOf(target)) });
+  regionMerge = response?.mergeable?.[0] ?? null;
+  renderRegionMerge();
+}
+
+function renderRegionMerge() {
+  const nodes = regionMerge?.map(nodeById) ?? [];
+  $('region-merge').hidden = nodes.length !== 2 || !nodes.every(Boolean);
+  if ($('region-merge').hidden) return;
+  $('region-merge-text').textContent = `Dinamik alan eklenince "${nodes[0].name}" ve "${nodes[1].name}" aynı oldu (URL şablonu ve edge set'i). Birleştirilsin mi?`;
+}
+
+// Birleştirme penceresi önerilen çiftle açılır; kullanıcı yine kalacak node'u seçip onaylar.
+$('btn-region-merge').onclick = () => {
+  const [a, b] = regionMerge ?? [];
+  regionMerge = null;
+  renderRegionMerge();
+  if (!nodeById(a)) return;
+  openMergeDialog(nodeById(a));
+  const option = $('merge-options').querySelector(`input[value="${CSS.escape(b)}"]`);
+  if (option && !option.disabled) {
+    option.checked = true;
+    $('merge-options').onchange();
+  }
+};
+$('btn-region-merge-close').onclick = () => {
+  regionMerge = null;
+  renderRegionMerge();
+};
+
+// Alanı sayfada çerçeveler (kayıt sekmesinde, yoksa ağacın sekmesinde); scope null: çerçeve kalkar.
+function highlightRegion(scope) {
+  const tabId = state.tabId ?? treeTabId; // dom-tree.js
+  if (tabId !== null) chrome.tabs.sendMessage(tabId, { type: 'REGION_HIGHLIGHT', scope }, { frameId: 0 }).catch(() => { });
+}
+
+// Alan satırı: ad, yanında açıklama, sağda buton.
+function regionRow(scope, text, button) {
+  const li = document.createElement('li');
+  li.innerHTML = '<code></code> <span class="muted"></span>';
+  li.querySelector('code').textContent = scope;
+  li.querySelector('span').textContent = text;
+  if (button) li.append(button);
+  li.onmouseenter = () => highlightRegion(scope);
+  li.onmouseleave = () => highlightRegion(null);
+  return li;
+}
+
+function regionButton(text, title, onclick) {
+  const button = Object.assign(document.createElement('button'), { type: 'button', textContent: text, title });
+  button.setAttribute('aria-label', title);
+  button.disabled = Boolean(state.pending) || Boolean(replay);
+  button.onclick = onclick;
+  return button;
+}
+
+// Node'un kaydındaki kapsamlar: ad -> içindeki etkileşimli element sayısı (dıştan içe, ilk görülme sırasıyla).
+function nodeScopes(node) {
+  const counts = new Map();
+  for (const entry of node.elements ?? []) {
+    for (const { chain, count } of entry.scopes ?? []) for (const name of chain) counts.set(name, (counts.get(name) ?? 0) + count);
+  }
+  return counts;
+}
+
+function renderDetailsRegions(node, readOnly) {
+  $('details-regions').hidden = !node || readOnly;
+  if (!node || readOnly) return;
+  const scopes = nodeScopes(node);
+  for (const name of regionsOf(state, node)) if (!scopes.has(name)) scopes.set(name, null); // kayıtta yok
+  $('details-regions-list').replaceChildren(...[...scopes].map(([name, count]) => {
+    const text = count === null ? 'kayıtta yok' : `${count} element`;
+    const remove = (target, where) => regionButton('✕', `Dinamik olmaktan çıkar (${where})`,
+      () => changeRegions(target, (list) => list.filter((x) => x !== name)));
+    if (node.regions?.includes(name)) return regionRow(name, `${text} · dinamik (bu node)`, remove({ nodeId: node.id }, 'bu node'));
+    if (state.regions?.includes(name)) return regionRow(name, `${text} · dinamik (bütün graph)`, remove(null, 'bütün graph'));
+    return regionRow(name, text, regionButton('Dinamik yap', 'Bu alanı dinamik yap',
+      () => openRegionDialog(name, { nodeId: node.id, name: `"${node.name}" node'u` })));
+  }));
+  for (const li of $('details-regions-list').children) if (li.textContent.includes('dinamik (')) li.querySelector('span').classList.add('dynamic');
+  // Kapsam bilgisi olmayan node: 4. adımdan önce kaydedilmiş olabilir
+  const empty = !scopes.size;
+  $('details-regions-empty').hidden = !empty;
+  $('details-regions-empty').textContent = 'Bu node\'un kaydında kimlikli bir bölge yok. Node dinamik alanlardan önce kaydedildiyse, '
+    + 'sayfa bu node\'un ekranındayken "Ekrandan güncelle" ile bölgeleri alın.';
+  $('btn-refresh-node').hidden = !empty;
+  $('btn-refresh-node').disabled = Boolean(state.pending) || Boolean(replay);
+}
+
+// Node'un elementleri canlı ekrandan (kayıt sekmesi, yoksa aktif sekme) yeniden alınır (background.js >
+// refreshNodeElements): yalnızca ekran o node'un ekranıysa.
+$('btn-refresh-node').onclick = async () => {
+  let tabId = state.tabId;
+  if (tabId === null) tabId = (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id ?? null;
+  if (tabId === null) return showMessage({ error: 'Açık sekme bulunamadı.' });
+  send({ type: 'REFRESH_NODE', nodeId: selectedId, tabId });
+};
+
+// Dinamik alanlar kartı: graph genelindekiler, node'larınkiler, oluşturulacak node'unkiler.
+function renderRegions() {
+  const rows = [
+    ...(state.regions ?? []).map((scope) => ({ scope, where: 'bütün graph', target: null })),
+    ...state.nodes.flatMap((n) => (n.regions ?? []).map((scope) => ({ scope, where: n.name, target: { nodeId: n.id } }))),
+    ...(state.nextRegions ?? []).map((scope) => ({ scope, where: 'oluşturulacak node', target: { next: true } })),
+  ];
+  $('regions-count').textContent = rows.length || '';
+  $('regions-list').replaceChildren(...rows.map(({ scope, where, target }) => regionRow(scope, where,
+    regionButton('✕', `Dinamik olmaktan çıkar (${where})`, () => changeRegions(target, (list) => list.filter((x) => x !== scope))))));
+}
 $('btn-merge-close').onclick = () => $('merge-dialog').close();
 $('btn-merge-confirm').onclick = () => {
   const keepId = $('merge-keep-options').querySelector('input:checked').value;
@@ -693,6 +867,8 @@ function undoText(entry) {
   if (entry.kind === 'merge') return `"${entry.node.name}" node'unun birleştirilmesini geri al`;
   if (entry.kind === 'wait') return `Bekleme süresinin değişmesini geri al (${seconds(entry.action.ms)})`;
   if (entry.kind === 'bot') return `"${entry.action.label}" için bot işaretinin değişmesini geri al`;
+  if (entry.kind === 'regions') return `Dinamik alan değişikliğini geri al (${entry.nodeId ? `"${nodeById(entry.nodeId)?.name ?? entry.nodeId}"` : 'graph geneli'})`;
+  if (entry.kind === 'locators') return `"${entry.action.label}" için seçilen elementi geri al (kayıttaki locator'lar)`;
   return `"${entry.action.label}" aksiyonunun silinmesini geri al`;
 }
 
@@ -844,6 +1020,13 @@ function actionItem(action) {
   // Hedef state ile aynı düzeyde ("button:Sil #2" = ekrandaki 2. Sil); selector yedek
   const target = action.target?.index ? `${action.target.key} #${action.target.index} · ` : '';
   li.querySelector('code').textContent = target + (action.selector ?? action.url) + (action.type === 'drag' && action.to ? ` → ${action.to.selector}` : '');
+  // Dinamik alandaki elemente aksiyon: kaydedildi ama uyarılır (settings.js > dynamicTargetNote)
+  const dynamic = dynamicTargetNote(action);
+  if (dynamic) {
+    const warn = Object.assign(document.createElement('span'), { className: 'dynamic-target', textContent: '⚠', title: dynamic });
+    warn.setAttribute('aria-label', dynamic);
+    li.querySelector('span').after(warn);
+  }
   return li;
 }
 
@@ -1184,7 +1367,8 @@ function graphWalkerModel() {
       generator: 'random(edge_coverage(100))',
       startElementId: state.startNodeId ?? '',
       properties: {
-        graphRecorder: { format: 'graph-recorder/v5', exportedAt: new Date().toISOString(), settings },
+        // regions: graph geneli dinamik alanlar (varsa; node'unkiler vertex'te). Runner okur (lib/model.js).
+        graphRecorder: { format: 'graph-recorder/v5', exportedAt: new Date().toISOString(), settings, ...(state.regions?.length && { regions: state.regions }) },
       },
       vertices: state.nodes.map((n) => ({
         id: n.id,
@@ -1196,7 +1380,8 @@ function graphWalkerModel() {
           url: n.url,
           urlKey: n.urlKey,
           title: n.title,
-          elements: n.elements, // sayılı küme ({ key, types, count }); state = settings'te işaretli türler
+          elements: n.elements, // sayılı küme ({ key, types, count, scopes? }); state = settings'te işaretli türler
+          ...(n.regions?.length && { regions: n.regions }), // bu node'un dinamik alanları
           viewport: n.viewport, // kümenin alındığı sayfa boyutu (CSS piksel); test aynı boyutta çalıştırılır
           screenshot: n.screenshot,
         },
@@ -1274,7 +1459,7 @@ function emptyScenario() {
 // Senaryonun graph'ı; start, senaryonun başlangıç node'u (seçilen node silindiyse graph'ın başlangıcı).
 function scenarioGraphOf(sc) {
   const start = nodeById(sc.start) ? sc.start : state.startNodeId;
-  return { start, nodes: state.nodes, edges: state.edges };
+  return { start, nodes: state.nodes, edges: state.edges, regions: state.regions ?? [] };
 }
 
 function scenarioGraph() {
@@ -1897,7 +2082,138 @@ function renderReplay() {
     .map((text) => Object.assign(document.createElement('li'), { textContent: text })));
   $('replay-result-actions').hidden = !(broken?.screenshot && nodeById(broken.target)?.screenshot);
   if (shown) $('replay-status').textContent = replayStatusText(shown, running);
+  renderReplayAsk();
 }
+
+// SORU: oynatmada hiçbir locator elementi bulamadı (replay.js > askElement). Oynatma cevabı bekler.
+// Seçenekler sayfadaki adaylardır (fingerprint.js > locatorCandidates), ilki önerilen ve seçili gelir;
+// üzerine gelinen aday sayfada mavi çerçeveyle gösterilir. Aday yoksa ekran beklenen ekran olmayabilir.
+// Listede yoksa: Ekrandaki elementler kartından seçilir (satırdaki "Bu element"; dom-tree.js >
+// pickTreeElement) ya da sayfada tıklanacak nokta gösterilir (önerilmez; content.js > NOKTA GÖSTERME).
+// Cevap: { choice: 'candidate', id } (Seçilenle devam et) | { choice: 'element', label, fields } (ağaç) |
+// { choice: 'point', x, y } | { choice: 'skip' } | { choice: 'stop' }.
+let replayAsk = null; // { question, resolve, picking }: cevap bekleyen soru; picking: nokta gösteriliyor
+let shownAsk = null;  // seçenekleri çizilen soru (yeniden çizimde kullanıcının seçimi sıfırlanmasın)
+
+function askReplay(question) {
+  return new Promise((resolve) => {
+    replayAsk = { question, resolve, picking: false };
+    renderReplayAsk();
+    $('replay-ask').scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function answerReplay(answer) {
+  const ask = replayAsk;
+  replayAsk = null;
+  if (ask?.picking) sendToReplayTab({ op: 'pickPoint', cancel: true }); // sayfadaki katman kalksın
+  renderReplayAsk();
+  ask?.resolve(answer);
+}
+
+function sendToReplayTab(request) {
+  if (!replay) return Promise.resolve(null);
+  return chrome.tabs.sendMessage(replay.tabId, { type: 'REPLAY', ...request }, { frameId: 0 }).catch(() => null);
+}
+
+function markReplayCandidate(id) {
+  sendToReplayTab({ op: 'mark', id });
+}
+
+function renderReplayAsk() {
+  const asked = replay && replayAsk?.question;
+  renderReplayRegion(asked?.kind === 'region' ? asked : null);
+  const question = asked?.kind === 'region' ? null : asked;
+  $('replay-ask').hidden = !question;
+  $('dom-tree-list').classList.toggle('picking', Boolean(question)); // satırlarda "Bu element"
+  if (!question) {
+    shownAsk = null;
+    return;
+  }
+  const { label, tried, candidates } = question;
+  $('replay-ask-text').textContent = candidates.length
+    ? `"${label}" elementi bulunamadı. Şuna tıklayalım mı?`
+    : `"${label}" elementi bulunamadı ve ekranda ona benzeyen bir element yok. Ekran beklenen ekran olmayabilir (önceki aksiyon başka bir yere götürmüş olabilir).`;
+  $('replay-ask-tried').textContent = `Denenenler (eşleşme sayısı): ${tried ?? 'yok'}`;
+  $('replay-ask-note').textContent = question.note ?? '';
+  $('replay-ask-note').hidden = !question.note;
+  $('replay-ask-picking').hidden = !replayAsk.picking;
+  $('btn-replay-ask-use').hidden = !candidates.length;
+  if (shownAsk === question) return;
+  shownAsk = question;
+  $('replay-ask-options').replaceChildren(...candidates.map((c, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<label><input type="radio" name="replay-ask-choice"><span><span class="name"></span><small></small></span></label>';
+    const input = li.querySelector('input');
+    input.value = String(c.id);
+    input.checked = i === 0;
+    li.querySelector('.name').textContent = `${c.label}${i === 0 ? ' (önerilen)' : ''}`;
+    li.querySelector('small').textContent = c.reasons.join(', ');
+    li.onmouseenter = () => markReplayCandidate(c.id);
+    li.onmouseleave = () => markReplayCandidate(null);
+    return li;
+  }));
+}
+
+$('btn-replay-ask-use').onclick = () => {
+  const chosen = document.querySelector('input[name="replay-ask-choice"]:checked');
+  if (chosen) answerReplay({ choice: 'candidate', id: Number(chosen.value) });
+};
+$('btn-replay-ask-skip').onclick = () => answerReplay({ choice: 'skip' });
+$('btn-replay-ask-stop').onclick = () => answerReplay({ choice: 'stop' });
+
+// Ağaçtan seç: Ekrandaki elementler kartı açılır (açılınca ağaç okunur) ve görünür.
+$('btn-replay-ask-tree').onclick = () => {
+  if ($('dom-tree').open) refreshTree(); // dom-tree.js
+  else $('dom-tree').open = true;
+  $('dom-tree').scrollIntoView({ block: 'start' });
+};
+
+// Ekranda göster: sayfaya nokta gösterme katmanı konur; kullanıcı tıklayınca soru noktayla cevaplanır.
+// Esc ya da vazgeç: soru açık kalır.
+$('btn-replay-ask-point').onclick = async () => {
+  const ask = replayAsk;
+  if (!ask || ask.picking) return;
+  ask.picking = true;
+  renderReplayAsk();
+  await chrome.tabs.update(replay.tabId, { active: true }).catch(() => { }); // kullanıcı sayfada tıklayacak
+  const point = await sendToReplayTab({ op: 'pickPoint' });
+  if (replayAsk !== ask) return; // bu arada cevaplandı ya da oynatma durdu
+  ask.picking = false;
+  if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) return answerReplay({ choice: 'point', x: point.x, y: point.y });
+  renderReplayAsk();
+};
+$('btn-replay-ask-point-cancel').onclick = () => sendToReplayTab({ op: 'pickPoint', cancel: true });
+
+// ALAN ÖNERİSİ (replay.js > askRegion; plan > E): edge'in sonunda ekran tutmadı, fark bir bölgenin içinde.
+// Kart bölgeyi söyler ve sayfada çerçeveler; kapsam (bu node / bütün graph) yine sorulur, varsayılan bu node.
+// Cevap: { choice: 'region', where } | { choice: 'no' } | { choice: 'stop' }.
+let shownRegion = null; // kartı çizilen soru (yeniden çizimde kullanıcının seçimi sıfırlanmasın)
+
+function renderReplayRegion(question) {
+  $('replay-region').hidden = !question;
+  if (!question || shownRegion === question) {
+    if (!question) shownRegion = null;
+    return;
+  }
+  shownRegion = question;
+  $('replay-region-text').textContent = `"${question.node}" ekranı tutmadı. ${question.text}`;
+  $('replay-region-fallbacks').textContent = question.fallbacks.length
+    ? `Not: bu edge'de ${question.fallbacks.map((l) => `"${l}"`).join(', ')} yedek locator'la bulundu; fark yanlış elemente tıklanmasından da olabilir.`
+    : '';
+  $('replay-region-fallbacks').hidden = !question.fallbacks.length;
+  $('replay-region-node').textContent = `Yalnızca "${question.node}" node'u (önerilen)`;
+  document.querySelector('input[name="replay-region-where"][value="node"]').checked = true;
+  $('replay-region').scrollIntoView({ block: 'nearest' });
+  // Bölge sayfada çerçevelenir (sayfadaki dom-tree.js > REGION_HIGHLIGHT); birden fazlaysa ilki
+  if (replay) chrome.tabs.sendMessage(replay.tabId, { type: 'REGION_HIGHLIGHT', scope: question.scopes[0] }, { frameId: 0 }).catch(() => { });
+}
+
+$('btn-replay-region-yes').onclick = () => answerReplay({
+  choice: 'region', where: document.querySelector('input[name="replay-region-where"]:checked')?.value === 'graph' ? 'graph' : 'node',
+});
+$('btn-replay-region-no').onclick = () => answerReplay({ choice: 'no' });
+$('btn-replay-region-stop').onclick = () => answerReplay({ choice: 'stop' });
 
 function replayStatusText(shown, running) {
   const total = shown.steps.length;
@@ -1936,6 +2252,8 @@ function mismatchLines(m, node) {
     ...m.diff.slice(0, LIMIT).map(({ key, expected, actual }) => `${key}: beklenen ${expected}, ekranda ${actual}`),
     ...(m.diff.length > LIMIT ? [`(+${m.diff.length - LIMIT} tür daha)`] : []),
     ...(viewport ? [`Görünen alan: "${node.name}" ${viewportText(node.viewport)} boyutunda kaydedildi, ekran ${viewportText(m.screen.viewport)}`] : []),
+    ...(m.suggestion ? [`Öneri: ${m.suggestion.text}`] : []),
+    ...(m.fallbacks?.length ? [`Bu edge'de ${m.fallbacks.map((l) => `"${l}"`).join(', ')} yedek locator'la bulundu: yanlış elemente tıklanmış olabilir. Aksiyonu edge düzenlemeden kontrol edin.`] : []),
   ];
 }
 
@@ -2134,7 +2452,7 @@ async function checkReplay(tab, edges, { startIfClear = true } = {}) {
   const addressDiffers = !sameAddress(address, start.url);
   if (!page && !addressDiffers) return showMessage({ error: 'Bu sekmeye erişilemedi. Sayfayı yenileyip (F5) tekrar deneyin. (chrome:// sayfaları desteklenmez.)' });
   const viewportDiffers = Boolean(page && start.viewport) && viewportText(start.viewport) !== viewportText(page.viewport);
-  const check = page && !viewportDiffers && compareScreen(start, page, settings);
+  const check = page && !viewportDiffers && compareScreen(start, page, settings, replayGraph().regions);
   const reasons = [
     ...(page ? [] : ['Bu sekmedeki sayfa okunamadı (tarayıcının kendi sayfası ya da eklenti yüklenmeden önce açılmış bir sayfa).']),
     ...(page && addressDiffers && viewportDiffers ? [`Sekme başlangıç node'unun ("${start.name}") adresinde değil.`] : []),
@@ -2197,7 +2515,10 @@ $('btn-replay-anyway').onclick = () => {
   if (start) runReplay(start.tab, start.edges);
 };
 $('btn-replay-cancel').onclick = closeReplayCheck;
-$('btn-replay-stop').onclick = () => replay?.stop();
+$('btn-replay-stop').onclick = () => {
+  replay?.stop();
+  answerReplay({ choice: 'stop' }); // soru bekliyorsa kapanır
+};
 
 function closeReplayCheck() {
   replayStart = null;
@@ -2218,19 +2539,28 @@ async function runReplay(tab, edges) {
     tabId: tab.id, edges, settings, secrets: replaySecrets, slow: $('replay-slow').checked,
     nodes: new Map(graph.nodes.map((n) => [n.id, n])),
     scenario: { id: scenario.id, graph },
+    ask: askReplay,
     onUpdate: renderScenario,
   });
   renderStatus();
   renderScenario();
   const result = await replay.done;
   replay = null;
+  replayAsk = null;
   replayResult = { runKey: key, ...result };
   await send({ type: 'REPLAY', active: false, endNodeId: result.endNodeId, tabId: result.tabId });
+  // Soruyla düzeltilen aksiyonlar ana graph'a yazıldı; senaryonun kopyası ana graph'tan yenilenir
+  // (kopya ile ana graph'ın farkı yalnızca monitörler olsun; "Ana graph'tan yenile" gibi).
+  // Öneriyle eklenen dinamik alanlar da (replay.js > askRegion) ana graph'ta.
+  if (result.fixes.length || result.regions.length) await persistScenario({ copy: true });
   const broken = result.steps.find((s) => s.status === 'failed' || s.status === 'stopped');
   const end = nodeById(result.endNodeId);
+  const fixed = (result.fixes.length ? ` Seçtiğiniz ${result.fixes.length} element ana graph'a yazıldı.` : '')
+    + (result.regions.length ? ` Eklenen dinamik alanlar (${result.regions.flatMap((r) => r.scopes).join(', ')}) ana graph'a yazıldı.` : '')
+    + (result.fixes.length || result.regions.length ? ' Senaryonun kopyası yenilendi.' : '');
   showMessage(broken
-    ? { error: `Koşu ${broken.status === 'stopped' ? 'durduruldu' : `"${broken.name}" adımında kaldı`}. Kayda devam etmek için bulunduğunuz ekranın node'unu seçip "Buradan devam et"e basın.` }
-    : { notice: `Koşu geçti: ${result.steps.length}/${result.steps.length} edge. Kayıt "${end?.name}" node'undan sürüyor.` });
+    ? { error: `Koşu ${broken.status === 'stopped' ? 'durduruldu' : `"${broken.name}" adımında kaldı`}. Kayda devam etmek için bulunduğunuz ekranın node'unu seçip "Buradan devam et"e basın.${fixed}` }
+    : { notice: `Koşu geçti: ${result.steps.length}/${result.steps.length} edge. Kayıt "${end?.name}" node'undan sürüyor.${fixed}` });
   renderStatus();
   renderScenario();
 }

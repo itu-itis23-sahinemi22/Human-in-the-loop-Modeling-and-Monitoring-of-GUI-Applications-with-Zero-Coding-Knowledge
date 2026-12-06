@@ -108,6 +108,17 @@
     </div>
   </section>
 
+  <!-- DİNAMİK ALAN SONRASI BİRLEŞTİRME ÖNERİSİ (panel.js > DİNAMİK ALANLAR): alan eklenince yalnızca o alan
+       yüzünden ayrı kalmış node'lar birebir aynı olabilir. Kendiliğinden birleştirilmez; "Birleştir…" mevcut
+       birleştirme penceresini açar. -->
+  <section id="region-merge" class="card highlight" hidden>
+    <p id="region-merge-text"></p>
+    <div class="toolbar">
+      <button id="btn-region-merge" class="primary">Birleştir…</button>
+      <button id="btn-region-merge-close">Kapat</button>
+    </div>
+  </section>
+
   <!-- GÖRÜNÜM: "Ana graph" ve her senaryonun graph'ı (ana graph'ın kopyası). Senaryo sekmesi o
        senaryoyu Senaryo kartındaki listede de seçer. Senaryo görünümünde graph salt okunurdur;
        koşular orada da kurulur. -->
@@ -189,6 +200,41 @@
             <button id="btn-replay-cancel">Vazgeç</button>
           </div>
         </div>
+        <!-- Oynatma sırasında: hiçbir locator elementi bulamadı (replay.js > askElement). Oynatma cevabı
+           bekler; aday ya da ağaçtan bir element seçilirse aksiyonun locator'ları güncellenir, ekranda nokta
+           gösterilirse nokta aksiyona yazılır; koşu sürer. -->
+        <div id="replay-ask" class="card highlight" hidden>
+          <p id="replay-ask-text"></p>
+          <p id="replay-ask-tried" class="small"></p>
+          <p id="replay-ask-note" class="small warn-text" hidden></p>
+          <ul id="replay-ask-options" class="ask-options"></ul>
+          <p class="small">Aradığınız element listede yoksa: <button id="btn-replay-ask-tree" class="link">Ekrandaki elementlerden seçin</button>
+            (satırdaki <b>Bu element</b>) ya da <button id="btn-replay-ask-point" class="link">ekranda tıklanacak yeri gösterin</button>
+            <span class="warn-text">(önerilmez: koordinatla tıklanır, sayfa düzeni değişince yanlış yere tıklar)</span>.</p>
+          <p id="replay-ask-picking" class="small" hidden>Sayfada tıklanacak yere tıklayın (Esc ya da
+            <button id="btn-replay-ask-point-cancel" class="link">vazgeç</button>).</p>
+          <div class="toolbar">
+            <button id="btn-replay-ask-use" class="primary">Seçilenle devam et</button>
+            <button id="btn-replay-ask-skip">Aksiyonu atla</button>
+            <button id="btn-replay-ask-stop" class="danger">Durdur</button>
+          </div>
+        </div>
+        <!-- Oynatma sırasında: edge'in sonunda ekran beklenen node'la tutmadı, fark kimlikli bir bölgenin
+             içinde (replay.js > askRegion; plan > E). Bölge sayfada çerçevelenir. "Dinamik yap": alan seçilen
+             kapsamla eklenir, doğrulama tekrarlanır, geçerse koşu sürer. "Hayır": adım düşer. -->
+        <div id="replay-region" class="card highlight" hidden>
+          <p id="replay-region-text"></p>
+          <p id="replay-region-fallbacks" class="small warn-text" hidden></p>
+          <fieldset class="choices">
+            <label><input type="radio" name="replay-region-where" value="node" checked> <span id="replay-region-node"></span></label>
+            <label><input type="radio" name="replay-region-where" value="graph"> Bu graph'ın bütün node'ları</label>
+          </fieldset>
+          <div class="toolbar">
+            <button id="btn-replay-region-yes" class="primary">Dinamik yap ve doğrula</button>
+            <button id="btn-replay-region-no">Hayır, adım düşsün</button>
+            <button id="btn-replay-region-stop" class="danger">Durdur</button>
+          </div>
+        </div>
         <p id="replay-status" class="small" hidden></p>
         <ol id="replay-steps" class="replay-steps"></ol>
         <ul id="replay-diff" class="reasons"></ul>
@@ -206,6 +252,14 @@
     <label class="field">İsim <input id="details-name" spellcheck="false"></label>
     <img id="details-shot" alt="">
     <p id="details-noshot" class="hint" hidden>Ekran görüntüsü yok: bu node ana graph'tan silinmiş.</p>
+    <!-- ALANLAR (panel.js > DİNAMİK ALANLAR): node'un kaydında geçen kimlikli bölgeler ve içlerindeki
+         etkileşimli element sayısı. "Dinamik yap": içindekiler state'e girmez. Sayfa açık olmasa da çalışır. -->
+    <div id="details-regions" hidden>
+      <div class="list-head"><span class="muted small">Alanlar</span></div>
+      <ul id="details-regions-list" class="regions-list"></ul>
+      <p id="details-regions-empty" class="hint" hidden></p>
+      <button id="btn-refresh-node" hidden>Ekrandan güncelle</button>
+    </div>
     <!-- Edge'in aksiyonları; filtre işaretlenen türleri gizler (panel.js > AKSİYON FİLTRESİ) -->
     <div id="details-actions-head" class="list-head" hidden>
       <span class="muted small">Aksiyonlar</span>
@@ -258,6 +312,34 @@
     </div>
     <ul id="dom-tree-list" class="dom-tree"></ul>
   </details>
+
+  <!-- DİNAMİK ALANLAR (panel.js): graph'ın bütün dinamik alanları, kapsamlarıyla. Üzerine gelince alan
+       kayıt sekmesinde çerçevelenir; ✕ kaldırır (geri alınabilir). -->
+  <details id="regions" class="card">
+    <summary>Dinamik alanlar <span id="regions-count" class="badge"></span></summary>
+    <p class="hint">İçeriği veri gibi değişen bölgeler (haber listesi, öneriler): içlerindeki elementler state'e
+      girmez, aynı sayfa her içerikle aynı node olur. Eklemek için: Ekrandaki elementler kartında satıra sağ tık
+      ya da node detayındaki Alanlar listesi.</p>
+    <ul id="regions-list" class="regions-list"></ul>
+  </details>
+
+  <!-- Dinamik alan işaretlenirken kapsam sorusu (her seferinde; plan > S7) -->
+  <dialog id="region-dialog" class="alert" aria-labelledby="region-dialog-text">
+    <div class="dialog-body">
+      <p id="region-dialog-text"></p>
+      <p id="region-dialog-note" class="hint" hidden></p>
+      <fieldset class="choices">
+        <label><input type="radio" name="region-where" value="node" checked> <span id="region-where-node"></span></label>
+        <label><input type="radio" name="region-where" value="graph"> Bu graph'ın bütün node'ları</label>
+      </fieldset>
+      <p class="hint">Bütün graph dikkatli seçilmeli: her sayfada olan bir bölge (ör. Wikipedia'da <code>div#content</code>)
+        graph geneli olursa farklı sayfalar aynı node'a düşebilir.</p>
+      <div class="toolbar">
+        <button id="btn-region-ok" class="primary">Dinamik yap</button>
+        <button id="btn-region-cancel">Vazgeç</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- KARŞILAŞTIRMA penceresi: onay kartındaki "Karşılaştır" açar. Şu anki sayfa, seçili aday
        node ile görsel olarak karşılaştırılır (compare.js); karar buradan da verilebilir. -->

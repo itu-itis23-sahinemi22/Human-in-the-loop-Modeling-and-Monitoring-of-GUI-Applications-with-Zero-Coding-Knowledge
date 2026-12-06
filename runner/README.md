@@ -77,6 +77,8 @@ Bir adım başarısız olursa beklenen node ile ekranın farkı ve edge'in **aks
     İlk sapma: 1. aksiyon "Scroll down"
 ```
 
+Fark kimlikli bir bölgenin içinde toplanmışsa (URL şablonu aynı; ör. haber listesi) bir satır daha yazılır: `Öneri: Fark "section#news" içinde (a 3 → 4). Burası dinamik olabilir…`. Runner sormaz: bölgeyi eklentide dinamik alan olarak işaretleyip modeli yeniden dışa aktarın ([docs/01 > Dinamik alanlar](../docs/01-mimari.md#dinamik-alanlar)). Öneri `report.html`'de ve `report.json`'da (`mismatch.suggestion`) da vardır.
+
 Aksiyon izi: runner her aksiyondan sonra ekrana bakar. Bir aksiyon şu durumlarda ⚠ alır: ekranı kayıttakinden farklı etkiledi (kayıtta "ekranı değiştirdi", oynatmada değiştirmedi ya da tersi; eklentinin dışa aktardığı `changed` işaretiyle), kaydırma kayıttaki konuma varamadı, yakınlaştırma ya da pencere boyutundan sonra görünen alan kayıttakinden farklı. Oynatılamayan aksiyon ✗ alır. Kayıttan ilk sapan aksiyon "İlk sapma" olarak yazılır. Sapma yoksa fark edge'in sonunda ortaya çıkmıştır. İz `report.html`'de, `report.json`'da (`trail`) ve `junit.xml`'de de vardır.
 
 **Çıkış kodu:** `0` bütün adımlar geçti, `1` en az bir adım başarısız, `2` kullanım ya da girdi hatası (ör. yolda olmayan bir edge, modelle uyuşmayan senaryo).
@@ -246,7 +248,7 @@ Kayıttaki eşleştirme kuralının aynısıdır: URL şablonu ve edge set'i, d�
 
 ### Elementi bulmak
 
-Önce kayıttaki düzeyde aranır: aksiyonun `target`'ı, yani "bu türün ekrandaki n'incisi" (`fingerprint.js > targetElement()`). State aynı olduğu sürece bu element vardır. Bulunamazsa kayıttaki CSS selector kullanılır ve uyarı yazılır, çünkü selector başka bir elementi gösteriyor olabilir. İkisi de `--timeout` boyunca denenir: element sayfanın durulmasından sonra da gelebilir.
+Aksiyonun kayıttaki locator'ları öncelik sırasıyla denenir, ilk **tekil** eşleşen kazanır (`fingerprint.js > resolveLocators()`; panelde de aynısı). İlk sırada kayıttaki düzey vardır: `target`, yani "bu türün ekrandaki n'incisi"; state aynı olduğu sürece bu element vardır. Bulunamazsa test id, id, rol + ad, etiket, name, yazı ve CSS denenir ([docs/04 > Aksiyon](../docs/04-veri-modeli.md#aksiyon), `locators`); birden fazla elementle eşleşen locator atlanır. İlk locator dışında biriyle bulunursa uyarı yazılır (hangileri tutmadı, hangisiyle bulundu, başka hangileri aynı elementi gösteriyor), çünkü yedek locator başka bir elementi gösteriyor olabilir. Locator'ları olmayan eski kayıtlarda liste `target` ve `selector`'dan kurulur. Hepsi `--timeout` boyunca denenir: element sayfanın durulmasından sonra da gelebilir. Bulunamazsa runner sormaz (panel sorar); hata mesajında sayfadaki benzer elementler yazar (`fingerprint.js > candidateList`: "Benzeyen elementler: button "Log in" (önerilen; aynı ad, aynı etiket…)"), yoksa "ekran beklenen ekran olmayabilir". Kullanıcı panelde oynatırken ekranda bir nokta gösterdiyse (`point` locator'ı, `preferred`) element o noktadaki elementtir ve tıklama elementin ortasına değil o noktaya yapılır (Playwright `position`); her koşuda "koordinatla tıklandı" uyarısı yazılır.
 
 ### Görünen alan
 

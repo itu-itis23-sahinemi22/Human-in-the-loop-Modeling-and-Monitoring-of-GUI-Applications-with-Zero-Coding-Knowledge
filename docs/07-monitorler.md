@@ -171,6 +171,7 @@ Kayıt her aksiyonun arkasına bir bekleme koyar (otomatik bekleme) ve test anca
 
 - Kayıttaki bekleme aksiyonunun kendisi: süresi kayıttan gelir, her oynatmada aynıdır. Uzun bir bekleme varsa sonuçta belirtilir ("kayıttaki 3 sn bekleme sayılmadı"). Beklemeden sonraki durulma sayılır.
 - **Yavaş** oynatmanın eklediği süreler: elementin çerçevelenmesi (0,5 sn) ve aksiyonlar arasındaki ara (0,4 sn). Monitör iki hızda da çalışır.
+- Element bulunamayınca panelin sorduğu sorunun cevabını beklemek ([01 > Panelde oynatma](01-mimari.md#panelde-oynatma)). Sorudan önceki 10 sn'lik arama sayılır: sayfa o süre boyunca elementi göstermedi.
 - Monitörlerin kendi kontrolleri (sayfaya sorma, görüntü alma).
 
 **Sınırı seçmek.** Ölçülen, oynatmanın gördüğü süredir. Oynatma her aksiyondan ve her beklemeden sonra sayfanın 0,3 sn sessiz kalmasını bekler (durulma); en hızlı sayfada bile bir aksiyon bu yüzden **0,7–1 sn** sürer. Sınır kaba seçilmelidir: alt sınırı 2 sn, varsayılanı 5 sn'dir.
@@ -438,6 +439,7 @@ Monitörler on yeni dosyadır; eklentinin kendi dosyalarında yalnızca `panel.h
   - `attach` (replay.js): oynatma bir sekmeye bağlanınca, koşuda JavaScript Error monitörü varsa o sekmenin hataları dinlenmeye başlar (`Runtime.enable`); yoksa hiçbir şey yapılmaz.
   - `playAction` (replay.js): aksiyonun oynatılma süresi ölçülür; adımda ekrana bakmayan bir monitör varsa aksiyonun elementi önce sayfada akılda tutulur. Aksiyon oynatılamazsa o ana kadar toplanan veri değerlendirilir; hata olduğu gibi geri verilir (Emir'in oynatması aynı davranır).
   - `inPage` (replay.js): yavaş oynatmada elementin çerçevelendiği süre (istekteki `highlight`) aksiyonun ölçülen süresinden düşülür; isteğe ve cevabına dokunulmaz.
+  - `askElement` (replay.js): element bulunamayınca sorulan sorunun cevabını beklemek aksiyonun ölçülen süresinden düşülür.
   - `renderReplay` (panel.js): oynatma kartı her çizildiğinde ışık listesi de çizilir / gizlenir (başka koşuya geçilince gizlenir).
 - **Hata olayları:** `chrome.debugger.onEvent` dinlenir (oynatmanın kendi bağlantısı; ek izin gerekmez). Yalnızca süren koşunun dinlediği sekmelerin `Runtime` olayları işlenir; koşuda JavaScript Error monitörü yoksa `Runtime` alanı hiç açılmaz.
 - **Sayfa:** `MONITOR_PROBE`, `MONITOR_KEEP` ve `MONITOR_LOCATE` mesajları content.js'in dinleyicisinde tanınmaz (cevap vermez), monitor-probe.js cevaplar. content.js'in kendi `MONITOR` mesajıyla (ekranı izleme) ilgisi yoktur. monitor-probe.js'in tamamı bir kapanış içindedir: aynı dünyada çalıştığı için yardımcı adları content.js'in fonksiyonlarını ezmesin.

@@ -82,7 +82,7 @@ Sayfadaki **şu an etkileşime girilebilen** (ekranda, kaydırmadan tıklanabile
 
 Kimlik için öncelik sırası: `id` > `data-testid` > `data-test` > `name` > `aria-label` > **işlev metni** > `type`. Hiçbiri yoksa sadece etiket adı kullanılır. İşlev metni, kimliği olmayan elementin ne işe yaradığını söyler: buton yazısı, form alanının etiketi ya da placeholder'ı (`functionText()`). Kimliksiz iki farklı buton ("Paylaş", "Kopyala") böylece aynı türe düşmez.
 
-**Üretilmiş id'ler kimlik sayılmaz** (`fingerprint.js > isGeneratedId()`). Bazı kütüphaneler elementlere sayfa her açıldığında yeniden üretilen id verir: React'in `useId`'si (`:r7e:`, `«r7e»`, `_r_7e_`; sunucuda `_R_52if9_`) ve UUID içeren id'ler (GitHub'ın Primer'ı: `item-7a729e6d-6686-4db2-a187-26d37da79eff`). Bunlar kimlik sayılsaydı aynı ekran her açılışta başka bir state olurdu (GitHub'da aynı Dashboard dört ayrı node), kayıttaki hedef ve selector (`#_r_7e_`) bir sonraki açılışta bulunamazdı. Böyle bir `id` ya da `name` atlanır, sıradaki kimliğe geçilir (`<button id="_R_52if9_">Hesap</button>` → `"button:Hesap"`); `content.js > cssSelector()` de onları kullanmaz. Bu kuraldan önce kaydedilmiş node'larda üretilmiş id'li anahtarlar kalır: o graph yeniden kaydedilmelidir.
+**Üretilmiş id'ler kimlik sayılmaz** (`fingerprint.js > isGeneratedId()`). Bazı kütüphaneler elementlere sayfa her açıldığında yeniden üretilen id verir: React'in `useId`'si (`:r7e:`, `«r7e»`, `_r_7e_`; sunucuda `_R_52if9_`) UUID içeren id'ler (GitHub'ın Primer'ı: `item-7a729e6d-6686-4db2-a187-26d37da79eff`) ve Ember'ın sayaçlı id'leri (LinkedIn: `ember123`). Bunlar kimlik sayılsaydı aynı ekran her açılışta başka bir state olurdu (GitHub'da aynı Dashboard dört ayrı node), kayıttaki hedef ve selector (`#_r_7e_`) bir sonraki açılışta bulunamazdı. Böyle bir `id` ya da `name` atlanır, sıradaki kimliğe geçilir (`<button id="_R_52if9_">Hesap</button>` → `"button:Hesap"`); `content.js > cssSelector()` de onları kullanmaz. Bu kuraldan önce kaydedilmiş node'larda üretilmiş id'li anahtarlar kalır: o graph yeniden kaydedilmelidir.
 
 Parmak izi şöyle saklanır (her satır bir tür, `types` Ayarlar filtresi içindir):
 
@@ -140,7 +140,7 @@ State tür düzeyinde tanımlı ("ekranda 5 tane `button:Sil` var"). Edge'in hed
 
 Neden gerekli: Kaydırılabilir bir listede liste üstteyken 1-5., kaydırınca 16-20. satırlar görünür. Sayılar eşit olduğu için bu iki ekran aynı state'tir. Edge "16. satırdaki Sil" diye kaydedilseydi, o satır diğer ekranda ekranda olmazdı ve **çakışma** olurdu. "Görünen 2. Sil" ise sayılar eşit olduğu sürece iki ekranda da vardır. Kural: **sayılı kümeleri eşit iki ekranda her "türün n'incisi" hedefi bulunur**; aynı state sayılan ekranlar arasında edge çakışması olmaz.
 
-Bedeli: edge belirli bir veri satırını değil, ekrandaki bir **konumu** modeller ("görünen 2. Sil"). Model tabanlı test için genelde istenen budur (ekran modellenir, veri değil). Tekrar oynatma ve ileride üretilecek test kodu, elementi önce `target` ile ("görünen n'inci tür"), bulamazsa selector ile arar.
+Bedeli: edge belirli bir veri satırını değil, ekrandaki bir **konumu** modeller ("görünen 2. Sil"). Model tabanlı test için genelde istenen budur (ekran modellenir, veri değil). Tekrar oynatma ve ileride üretilecek test kodu, elementi önce `target` ile ("görünen n'inci tür"), bulamazsa aksiyonun diğer locator'larıyla (test id, id, rol + ad, etiket, yazı, CSS) arar.
 
 Ölçüm (gerçek Chrome, 20 satırlık kaydırılabilir liste, her satırda "Düzenle" `data-test`, "Sil" `aria-label`, kimliksiz "Paylaş"):
 
@@ -152,6 +152,16 @@ Satır 16 "Sil" hedefi: { key: "button:Sil", index: 2 }
 ```
 
 saucedemo'da her elementin tekil test id'si olduğu için tüm sayılar 1'dir; davranış önceki (sayısız küme) tanımla aynıdır.
+
+### Dinamik alanlar
+
+Bazı bölgelerin içeriği veri gibi değişir (Wikipedia ana sayfasındaki "Haberlerde": her gün farklı sayıda link). Birebir eşitlik kuralında bu bölge yüzünden aynı sayfa her ziyarette yeni node olur, oynatmada doğrulama düşer ve bölgeden sonra gelen "türün n'incisi" hedefleri kayar. Kullanıcı böyle bir bölgeyi **dinamik alan** olarak işaretler (`node.regions` ya da graph geneli `regions`, [04](04-veri-modeli.md#node)):
+
+- **Alan:** kalıcı kimliği olan bir element, kapsam adıyla: `section#news`, `div[data-testid="feed"]`, `nav[aria-label="Menü"]` (`fingerprint.js > scopeName`). Her etkileşimli elementin **kapsam zinciri** (kimlikli üst elementleri, dıştan içe) parmak izinde saklanır (`elements[].scopes`): alan sonradan işaretlense de node yeniden kaydedilmeden filtrelenir.
+- **Karşılaştırma:** bir ekran bir node'la, graph geneli alanlar + o node'un alanları **iki taraftan da** düşülerek karşılaştırılır (`settings.js > stateCounts(elements, settings, regions)`). Node eşleştirme, "aksiyon state'i değiştirdi mi?", birleştirme, panelde ve runner'da doğrulama aynı kuralı kullanır. Alan yokken sonuç birebir eskisidir.
+- **Hedef:** kayıtta alan varken alanın dışındaki element, alanın içindekiler sayılmadan numaralanır (`targetOf`); hedef sayılmayan alanları `outside`'da taşır, oynatma alanları bilmeden aynı sırayı bulur. Alanın içindeki elemente tıklama kaydedilir ama içerik değişince tutmayabilir: hedef alanı `region`'da taşır, panel ve runner uyarır.
+- **Koşu düşünce öneri:** doğrulama düştüğünde URL şablonu aynıysa, kayıttaki ve ekrandaki sayılar bölge bölge karşılaştırılır: bir bölge (ya da iki bölge) iki taraftan düşülünce sayılar aynı oluyorsa fark oradadır ve bölge dinamik olabilir (`settings.js > regionSuggestion`). Panel sorar, runner raporda önerir ([01 > Panelde oynatma](01-mimari.md#panelde-oynatma)).
+- **İşaretleme:** kullanıcı ekler, her seferinde kapsamı (bu node / bütün graph) seçer; alan yüzünden aynılaşan node'lar için birleştirme önerilir, kendiliğinden birleştirilmez ([01 > Dinamik alanlar](01-mimari.md#dinamik-alanlar)).
 
 ---
 
@@ -312,8 +322,9 @@ Birebir eşitlik kuralında her zayıflık aynı şekilde ortaya çıkar: **olma
 
 | Durum | Ne olur? | Olası çözüm |
 |---|---|---|
-| **Dinamik id'ler** (React'in `:r1:`, Ember'ın `ember123` gibi her yüklemede değişen id'leri) | Aynı sayfa her ziyarette farklı küme üretir, hiç eşleşmez. Her ziyaret yeni node olur. | Bilinen dinamik id kalıplarını (`/^:r\d+:$/`, `/^ember\d+$/`) `elementKey()` içinde yok saymak |
+| **Dinamik id'ler** (React'in `:r1:`, Ember'ın `ember123` gibi her yüklemede değişen id'leri) | Aynı sayfa her ziyarette farklı küme üretir, hiç eşleşmez. Her ziyaret yeni node olur. | Bilinen kalıplar (React `useId`, UUID, Ember) yok sayılıyor (`isGeneratedId`). Bilinmeyen bir kalıp yine aynı sonucu verir; aksiyonun elementini ise diğer locator'lar bulur ([04 > Aksiyon](04-veri-modeli.md#aksiyon), `locators`). |
 | **Veriye bağlı id'ler** (`add-to-cart-<ürün-adı>`) | Her ürün ve her sepet içeriği ayrı küme, dolayısıyla ayrı node üretir. State sayısı hızla artar. | id içindeki veri kısmını ayıklamak. Dikkat: edge'lerin selector'ları da aynı şekilde genelleştirilmezse çakışma sorunu geri gelir. |
+| **Veri gibi değişen bölgeler** (haber listesi, öneriler) | İşaretlenmezse her içerik ayrı node olur; oynatmada doğrulama düşer. | Bölgeyi dinamik alan olarak işaretlemek ([Dinamik alanlar](#dinamik-alanlar)); oynatmada fark bir bölgedeyse panel önerir, runner raporda yazar. Sınırlar: yalnızca kalıcı kimliği olan bölge (id, test id, `aria-label`) alan olabilir; bu özellikten önce kaydedilmiş node'larda kapsam zinciri yoktur (node detayında "Ekrandan güncelle"). Alan geniş seçilirse içindeki anlamlı farklar da körleşir (Sauce Demo'da ürün listesi dinamik olursa sepetli ve sepetsiz liste aynı node olur); bu yüzden kapsam her seferinde sorulur, varsayılan yalnızca bu node. |
 | **Geçici etkileşimli elementler** (toast'taki "kapat" butonu, açılır ipucu) | Node oluşturma anında görünürse küme değişir, yeni node olur. | Belirli selector'ları parmak izinden hariç tutan bir liste |
 | **Kaydırma konumuna duyarlılık** | Aynı sayfa farklı kaydırma konumlarında farklı node'lar üretir. Ekran kenarında yarım görünen bir element bile kümeyi değiştirebilir; uzun sayfalarda node sayısı artar. | Elementin en az belirli bir kısmı (ör. %50'si) ekrandaysa saymak |
 | **Pencere boyutuna bağımlılık** | Aynı sayfa farklı pencere boyutlarında farklı küme üretir. Kayıt ve test farklı boyutta yapılırsa state'ler tutmaz. | Viewport artık kaydediliyor (node, `resize`, `zoom`); test aynı boyut emüle edilerek çalıştırılır. Bilerek farklı boyutta test için ekran filtresiz ikinci parmak izi ([Pencere boyutu ve state](#pencere-boyutu-ve-state)) |

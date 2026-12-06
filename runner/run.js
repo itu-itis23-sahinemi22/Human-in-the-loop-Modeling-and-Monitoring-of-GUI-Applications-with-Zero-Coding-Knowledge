@@ -21,7 +21,7 @@ import { verifyState } from './lib/oracle.js';
 import { INIT_SCRIPT, screenOf, setViewport } from './lib/page.js';
 import { trailLines, writeReports } from './lib/report.js';
 import { coverageOf, graphOf, loadInput } from './lib/scenario.js';
-import { diffCounts, stateCounts, urlKey } from './lib/state.js';
+import { diffCounts, regionsOf, regionSuggestion, regionSuggestionText, stateCounts, urlKey } from './lib/state.js';
 
 const USAGE = `Kullanım:
   node run.js <senaryo.json> [seçenekler]
@@ -120,7 +120,7 @@ async function runPath(browser, model, edges, index, { timeout, secrets, viewpor
   });
   await context.addInitScript({ content: INIT_SCRIPT });
   const warnings = [];
-  const run = createRun(context, { timeout, secrets, viewport, warn: (text) => warnings.push(text) });
+  const run = createRun(context, { timeout, secrets, viewport, warn: (text) => { if (!warnings.includes(text)) warnings.push(text); } });
   await run.track(await context.newPage());
   const steps = [];
   try {
@@ -134,13 +134,16 @@ async function runPath(browser, model, edges, index, { timeout, secrets, viewpor
       warnings.length = 0;
       try {
         let broken = null;
-        if (edge) ({ broken, trail: step.trail } = await playEdge(edge, run, model.settings));
+        // Dinamik alanlar: "ekranı değiştirdi mi?" kayıttaki gibi edge'in çıktığı node'un alanlarıyla,
+        // varılan ekran hedef node'unkilerle karşılaştırılır (settings.js > regionsOf)
+        if (edge) ({ broken, trail: step.trail } = await playEdge(edge, run, model.settings, regionsOf(model, model.vertices.get(edge.source))));
         else await run.page.goto(model.start.url);
         if (broken) {
           step.error = `Aksiyon ${broken.index + 1}/${edge.actions.length} ("${broken.action.label}") oynatılamadı: ${broken.error.message.split('\n')[0]}`;
         } else {
-          const verdict = await verifyState(run.page, target, model.settings, { timeout });
-          if (!verdict.ok) step.mismatch = mismatchOf(verdict, target);
+          const regions = regionsOf(model, target);
+          const verdict = await verifyState(run.page, target, model.settings, { timeout, regions });
+          if (!verdict.ok) step.mismatch = mismatchOf(verdict, target, model.settings, regions);
         }
       } catch (error) {
         step.error = error.message.split('\n')[0];
@@ -165,9 +168,15 @@ async function runPath(browser, model, edges, index, { timeout, secrets, viewpor
   return { index, startedAt: startedAt.toISOString(), duration: Date.now() - startedAt, status: steps.some((s) => s.status === 'failed') ? 'failed' : 'passed', steps };
 }
 
-function mismatchOf(verdict, vertex) {
+// suggestion: fark kimlikli bir bölgenin içindeyse o bölge (settings.js > regionSuggestion; plan > E). Runner
+// sormaz, raporda önerir; alanı panelde işaretleyip modeli yeniden dışa aktarmak kullanıcıya kalır.
+function mismatchOf(verdict, vertex, settings, regions) {
   const viewport = viewportText(verdict.screen.viewport);
-  return { url: verdict.url, expectedUrl: vertex.urlKey, diff: verdict.diff, viewport, expectedViewport: vertex.viewport ? viewportText(vertex.viewport) : viewport };
+  const suggestion = verdict.url === vertex.urlKey ? regionSuggestion(vertex.elements, verdict.screen.elements, settings, regions) : null;
+  return {
+    url: verdict.url, expectedUrl: vertex.urlKey, diff: verdict.diff, viewport, expectedViewport: vertex.viewport ? viewportText(vertex.viewport) : viewport,
+    ...(suggestion && { suggestion: { ...suggestion, text: regionSuggestionText(suggestion) } }),
+  };
 }
 
 // Başarısız adımın ekran görüntüsü (rapora gömülür). Sayfa kapanmışsa alınamaz.
@@ -222,14 +231,14 @@ function createRun(context, options) {
 // aktif sekmeyi değiştirebilir; her aksiyon o anki aktif sayfada oynatılır.
 // Her aksiyondan sonra varılan ekran ölçülür (trail, bkz. traceOf): adım kalınca hangi
 // aksiyonda kayıttan sapıldığı görülsün. broken: oynatılamayan ilk aksiyon, yoksa null.
-async function playEdge(edge, run, settings) {
+async function playEdge(edge, run, settings, regions) {
   const trail = [];
   let before = await screenOf(run.page).catch(() => null);
   for (const [index, action] of edge.actions.entries()) {
     try {
       await playAction(run.page, action, run);
       const after = await screenOf(run.page);
-      trail.push(traceOf(action, before, after, await scrollOf(run.page, action), settings));
+      trail.push(traceOf(action, before, after, await scrollOf(run.page, action), settings, regions));
       before = after;
     } catch (error) {
       trail.push({ label: action.label, error: error.message.split('\n')[0], deviations: [] });
@@ -242,8 +251,8 @@ async function playEdge(edge, run, settings) {
 // Aksiyonun izi: ekranı değiştirdi mi (kayıttakiyle karşılaştırılır; işaretsiz eski kayıtlarda
 // karşılaştırılmaz) ve aksiyonun kendi hedefi tuttu mu: kaydırmada varılan konum, yakınlaştırma
 // ve pencere boyutunda görünen alan. Tutmayan her şey bir sapmadır (deviations).
-function traceOf(action, before, after, scroll, settings) {
-  const changed = before ? diffCounts(stateCounts(before.elements, settings), stateCounts(after.elements, settings)).length > 0
+function traceOf(action, before, after, scroll, settings, regions = []) {
+  const changed = before ? diffCounts(stateCounts(before.elements, settings, regions), stateCounts(after.elements, settings, regions)).length > 0
     || urlKey(before.url) !== urlKey(after.url) : null;
   const deviations = [];
   if (typeof action.changed === 'boolean' && changed !== null && changed !== action.changed) {
@@ -298,6 +307,7 @@ function printMismatch({ target, mismatch: m }) {
   for (const { key, expected, actual } of m.diff.slice(0, LIMIT)) console.log(`      ${key}: beklenen ${expected}, ekranda ${actual}`);
   if (m.diff.length > LIMIT) console.log(`      (+${m.diff.length - LIMIT} tür daha)`);
   if (m.viewport !== m.expectedViewport) console.log(`      Görünen alan: kayıtta ${m.expectedViewport}, ekranda ${m.viewport}`);
+  if (m.suggestion) console.log(`      Öneri: ${m.suggestion.text}`);
 }
 
 function seconds(ms) {
