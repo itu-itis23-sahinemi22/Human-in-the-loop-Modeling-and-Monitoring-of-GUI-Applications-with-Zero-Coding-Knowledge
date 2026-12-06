@@ -49,6 +49,9 @@ function check(name, ok, detail = '') {
     const page0 = ctx.pages()[0] ?? await ctx.newPage();
     const panel = await ctx.newPage();
     await panel.goto(`chrome-extension://${sw.url().split('/')[2]}/sidepanel/panel.html`);
+    // Bu test kalan koşunun sonucuna bakar: oynatma kullanıcıya sormasın (dinamik alan önerisi; ask verilmezse
+    // adım bugünkü gibi düşer, bkz. replay.js > startReplay). Sorular dynamic-fail ve locator-fix testlerinde.
+    await panel.evaluate(() => { askReplay = null; });
     const send = (m) => panel.evaluate((msg) => chrome.runtime.sendMessage(msg), m);
     const getState = () => panel.evaluate(() => chrome.storage.local.get('activeGraph').then(({ activeGraph }) => chrome.storage.local.get('graph:' + activeGraph)).then((r) => Object.values(r)[0]));
     await page0.goto(BASE + '/');
