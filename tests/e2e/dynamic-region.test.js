@@ -126,9 +126,12 @@ function check(name, ok, detail = '') {
     await panel.evaluate(() => { replayResult = null; document.getElementById('btn-replay').click(); });
     await skipCleanup(panel);
     await sleep(800);
-    const startCheck = await panel.evaluate(() => !document.getElementById('replay-check').hidden);
-    check('oynatma: başlangıç ekranı tuttu (onay kartı yok)', !startCheck);
-    if (startCheck) await panel.evaluate(() => document.getElementById('btn-replay-anyway').click());
+    // Kart, bekleyen aksiyonlar (sayfaya gidiş) yüzünden yine açılabilir; başlangıç farkı yazmamalı
+    // (replay.test.js'teki kontrol gibi).
+    const card = await panel.evaluate(() => (document.getElementById('replay-check').hidden ? null
+      : document.getElementById('replay-check-text').textContent + ' ' + document.getElementById('replay-check-reasons').textContent));
+    check('oynatma: başlangıç ekranı tuttu (kartta fark yok)', card === null || !/beklenen|aynı değil|adresinde değil/.test(card), String(card));
+    if (card !== null) await panel.evaluate(() => document.getElementById('btn-replay-anyway').click());
     await panel.waitForFunction(() => replayResult && !replay, null, { timeout: 60000 });
     const result = await panel.evaluate(() => ({ status: replayResult.status, steps: replayResult.steps.map((x) => ({ status: x.status, error: x.error ?? null, warnings: x.warnings })) }));
     check('oynatma: geçti (Hakkında bulundu, sıra kaymadı)', result.status === 'passed', JSON.stringify(result.steps));
