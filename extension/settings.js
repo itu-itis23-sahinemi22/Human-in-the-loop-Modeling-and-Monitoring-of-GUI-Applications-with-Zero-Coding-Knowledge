@@ -100,13 +100,30 @@ function urlKey(url) {
 // Ekranın edge set'i, SAYILI küme olarak: anahtar -> ekranda kaç tane. Yalnızca Ayarlar'da
 // işaretli türlerden en az birine uyan elementler sayılır (content.js > fingerprint).
 // Önceki sürümlerin biçimiyle (sayısız küme) kaydedilmiş veri karşılaştırılamaz: null döner.
-function stateCounts(elements, settings) {
+// regions: dinamik alanlar (regionsOf); içlerindeki elementler sayılmaz. Element girdisinin
+// scopes'u ({ chain, count }: o kapsam zincirindeki element sayısı; fingerprint.js > countElements)
+// alanın adını içeriyorsa o kadar düşülür. Bu alan olmadan kaydedilmiş node'dan düşülemez.
+// Alan yoksa sonuç alanların eklenmesinden önceki tanımla birebir aynıdır.
+function stateCounts(elements, settings, regions = []) {
   if (!Array.isArray(elements) || elements.some((e) => typeof e !== 'object')) return null;
   const counts = new Map();
-  for (const { key, types, count } of elements) {
-    if (types.some((t) => !settings.disabledInteractables.includes(t))) counts.set(key, (counts.get(key) ?? 0) + count);
+  for (const { key, types, count, scopes } of elements) {
+    if (!types.some((t) => !settings.disabledInteractables.includes(t))) continue;
+    const inside = regions.length && scopes
+      ? scopes.filter((s) => s.chain.some((name) => regions.includes(name))).reduce((sum, s) => sum + s.count, 0)
+      : 0;
+    if (count > inside) counts.set(key, (counts.get(key) ?? 0) + count - inside);
   }
   return counts;
+}
+
+// DİNAMİK ALANLAR (plan > D): içeriği veri gibi değişen bölgeler (Wikipedia ana sayfasındaki
+// "Haberlerde"). Alan, kalıcı kimliği olan bir elementin kapsam adıdır (fingerprint.js > scopeName:
+// "div#mp-itn"). İki yerde tanımlanır: graph geneli (graph.regions) ve yalnızca bir node'un
+// (node.regions). Bir ekran bir node'la, ikisinin birleşimi düşülerek karşılaştırılır (iki taraf
+// aynı filtreyle). graph: ana graph'ın state'i, senaryonun kopyası ya da runner'ın modeli.
+function regionsOf(graph, node) {
+  return [...new Set([...(graph?.regions ?? []), ...(node?.regions ?? [])])];
 }
 
 // İki sayılı küme birebir aynı mı? (aynı anahtarlar, aynı sayılar)
@@ -172,6 +189,7 @@ function normalizeState(state) {
   state.buffer ??= [];
   state.undo ??= [];
   state.scenarios ??= [];
+  state.regions ??= [];
   state.pending ??= null;
   state.screen ??= null;
   state.idleSince ??= null;

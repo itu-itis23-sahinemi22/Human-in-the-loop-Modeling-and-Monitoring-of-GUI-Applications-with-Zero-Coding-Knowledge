@@ -45,6 +45,7 @@ function emptyState(id) {
     pending: null,        // Aynı element kümeli node bulunduğunda kullanıcının onayını bekleyen karar
     undo: [],             // Edge'lerden silinen aksiyonlar ("Geri al" için; en yenisi sonda)
     scenarios: [],        // Test yolları (bkz. SENARYOLAR)
+    regions: [],          // Graph geneli dinamik alanlar (bkz. DİNAMİK ALANLAR; node'a özgüler node.regions)
   };
 }
 
@@ -70,7 +71,9 @@ async function save(state) {
   const graphs = await getGraphs();
   const entry = graphs.list.find((g) => g.id === state.id);
   if (!entry) return;
-  const items = { [graphKey(state.id)]: state };
+  const current = state.nodes.find((n) => n.id === state.currentNodeId);
+  // Kayıtta geçerli dinamik alanlar: content.js aksiyon hedefinin sırasını bunlarla hesaplar.
+  const items = { [graphKey(state.id)]: state, recordScopes: regionsOf(state, current) };
   if (refreshEntry(graphs, entry, state)) items.graphs = graphs.list;
   return chrome.storage.local.set(items);
 }
@@ -305,7 +308,7 @@ function deleteScenario(state, id) {
 // Senaryonun başlangıcı silinmişse graph'ın başlangıcı (panel > scenarioGraphOf ile aynı kural).
 function snapshotOf(state, scenario, previous = null) {
   const start = state.nodes.some((n) => n.id === scenario.start) ? scenario.start : state.startNodeId;
-  return scenarioSnapshot({ start, nodes: state.nodes, edges: state.edges }, previous);
+  return scenarioSnapshot({ start, nodes: state.nodes, edges: state.edges, regions: state.regions }, previous);
 }
 
 // cleanup: oynatmadan önce silinecek site verileri (scenario.js > CLEANUP_TYPES; panel.js > TEMİZLİK).
@@ -384,6 +387,7 @@ async function handle(message, sender) {
     case 'SET_BUFFERED_WAIT': return setBufferedWait(state, message.index, message.time, message.ms);
     case 'SET_BOT': return setBot(state, message.edgeId, message.index, message.bot);
     case 'SET_BUFFERED_BOT': return setBufferedBot(state, message.index, message.time, message.bot);
+    case 'SET_REGIONS': return setRegions(state, message.nodeId ?? null, message.regions);
     case 'SET_LOCATORS': return setLocators(state, message.edgeId, message.index, message.time, message);
     case 'MERGE_NODES': return mergeNodes(state, message.keepId, message.removeId);
     case 'UNDO': return undo(state);
@@ -572,8 +576,9 @@ function openAction(state) {
 function observeScreen(state, screen, settings, viewport = null) {
   const open = openAction(state);
   if (open) {
-    const before = stateCounts(state.screen, settings);
-    const after = stateCounts(screen, settings);
+    const regions = currentRegions(state);
+    const before = stateCounts(state.screen, settings, regions);
+    const after = stateCounts(screen, settings, regions);
     open.changed = before && after ? !sameCounts(before, after) : null;
     if (open.type === 'zoom' && viewport) open.viewport = viewport;
     // Tab ile odak ve fareyle üzerine gelme yalnızca state'i değiştirdiyse aksiyondur; formda
@@ -609,8 +614,9 @@ function observeScreen(state, screen, settings, viewport = null) {
 // Açık aksiyon yokken görülen ekran: önceki ekrandan farklıysa aradaki bekleme ekranı
 // değiştirmiştir. Ayar kapalıyken yalnızca ekranı "hemen önceki state" yapar.
 function observeIdle(state, settings, screen, now, url) {
-  const before = stateCounts(state.screen, settings);
-  const after = stateCounts(screen, settings);
+  const regions = currentRegions(state);
+  const before = stateCounts(state.screen, settings, regions);
+  const after = stateCounts(screen, settings, regions);
   if (settings.recordWaits && state.idleSince !== null && before && after && !sameCounts(before, after)) {
     state.buffer.push(waitAction(state.idleSince, now, url, true));
     state.idleSince = now;
@@ -867,7 +873,7 @@ async function resumeInTab(state, tabId) {
   const node = state.nodes.find((n) => n.id === state.currentNodeId);
   const page = await chrome.tabs.sendMessage(tabId, { type: 'GET_FINGERPRINT' }).catch(() => null);
   const same = node && page && urlKey(page.url) === node.urlKey
-    && sameCounts(stateCounts(node.elements, settings), stateCounts(page.elements, settings));
+    && sameCounts(stateCounts(node.elements, settings, regionsOf(state, node)), stateCounts(page.elements, settings, regionsOf(state, node)));
   if (!same) {
     await save(state);
     return { notice: `Bu sekme şu anki node'un${node ? ` (${node.name})` : ''} ekranında değil. O ekrana gidip tekrar deneyin ya da graph'ta bir node seçip "Buradan devam et"e basın.` };
@@ -1080,13 +1086,52 @@ function commit(state, capture, actions, targetId, settings) {
 // Birebir eşleşen TÜM node'lar (yoksa boş dizi). Birden fazla olabilir: kullanıcı daha
 // önce aynı küme için "yeni node" demiş ya da Ayarlar'da bir türün işaretini kaldırmış
 // olabilir. Hepsi onay kartında seçenek olur; sıra: şu anki node önce, sonra oluşturulma sırası.
+// Dinamik alanlar node'a göre değişebilir: her node kendi alanlarıyla (graph geneli + kendisininkiler)
+// karşılaştırılır, ekran da aynı alanlarla.
 function findSameStateNodes(state, capture, settings) {
-  const counts = stateCounts(capture.elements, settings);
   return state.nodes
-    .filter((node) => node.urlKey === capture.urlKey && sameCounts(stateCounts(node.elements, settings), counts))
+    .filter((node) => {
+      const regions = regionsOf(state, node);
+      return node.urlKey === capture.urlKey && sameCounts(stateCounts(node.elements, settings, regions), stateCounts(capture.elements, settings, regions));
+    })
     .sort((a, b) => (b.id === state.currentNodeId) - (a.id === state.currentNodeId));
 }
 // urlKey(), stateCounts() ve sameCounts(): settings.js (panel ve runner da kullanır)
+
+
+// -----------------------------------------------------------------------------
+// DİNAMİK ALANLAR (plan > D; settings.js > regionsOf)
+// -----------------------------------------------------------------------------
+// İçeriği veri gibi değişen bölgeler: içlerindeki etkileşimli elementler state'e girmez (node
+// eşleştirme, "aksiyon state'i değiştirdi mi?", birleştirme, oynatma doğrulaması), aksiyon hedefinin
+// sırası alanların dışındaki elementlerle hesaplanır (fingerprint.js > targetOf). Graph geneli
+// alanlar state.regions'ta, yalnızca bir node'unkiler node.regions'ta.
+
+// Kayıtta şu anki ekranın alanları: graph geneli + şu anki node'unkiler.
+function currentRegions(state) {
+  return regionsOf(state, state.nodes.find((n) => n.id === state.currentNodeId));
+}
+
+// Birleştirilecek iki node'un karşılaştırması: graph geneli + iki node'un alanları.
+function mergeRegions(state, a, b) {
+  return [...new Set([...regionsOf(state, a), ...(b.regions ?? [])])];
+}
+
+// Alan listesini değiştirir: nodeId verilirse o node'un, null ise graph genelinin. regions: kapsam
+// adları ("div#mp-itn"). Arayüzü ve geri alması 5. adımda.
+function setRegions(state, nodeId, regions) {
+  if (!Array.isArray(regions) || regions.some((r) => typeof r !== 'string' || !r.trim())) throw new Error('alan listesi geçersiz');
+  const list = [...new Set(regions.map((r) => r.trim()))];
+  if (nodeId === null) {
+    state.regions = list;
+  } else {
+    const node = state.nodes.find((n) => n.id === nodeId);
+    if (!node) throw new Error('node bulunamadı');
+    if (list.length) node.regions = list;
+    else delete node.regions;
+  }
+  return save(state);
+}
 
 
 // -----------------------------------------------------------------------------
@@ -1261,6 +1306,11 @@ async function undo(state) {
   } else if (entry.kind === 'merge') {
     // Kaldırılan node eski yerine döner, taşınan edge'ler eski uçlarına bağlanır
     insert(state.nodes, entry.index, entry.node);
+    const keep = state.nodes.find((n) => n.id === entry.keepId);
+    if (keep && entry.keepRegions !== undefined) {
+      if (entry.keepRegions) keep.regions = entry.keepRegions;
+      else delete keep.regions;
+    }
     for (const { id, source, target } of entry.edges) {
       const edge = state.edges.find((e) => e.id === id);
       if (edge) Object.assign(edge, { source, target });
@@ -1324,7 +1374,8 @@ async function mergeNodes(state, keepId, removeId) {
   const removed = state.nodes[index];
   if (!keep || !removed || keepId === removeId) return;
   const settings = await getSettings();
-  if (keep.urlKey !== removed.urlKey || !sameCounts(stateCounts(keep.elements, settings), stateCounts(removed.elements, settings))) {
+  const regions = mergeRegions(state, keep, removed);
+  if (keep.urlKey !== removed.urlKey || !sameCounts(stateCounts(keep.elements, settings, regions), stateCounts(removed.elements, settings, regions))) {
     throw new Error("URL şablonu ya da edge set'i farklı node'lar birleştirilemez.");
   }
 
@@ -1332,8 +1383,11 @@ async function mergeNodes(state, keepId, removeId) {
   pushUndo(state, {
     kind: 'merge', keepId, node: removed, index,
     edges: moved.map((e) => ({ id: e.id, source: e.source, target: e.target })),
-    startNodeId: state.startNodeId, currentNodeId: state.currentNodeId,
+    startNodeId: state.startNodeId, currentNodeId: state.currentNodeId, keepRegions: keep.regions ?? null,
   });
+  // Kaldırılan node'un dinamik alanları kalan node'a geçer (birleştirmede ikisinin alanları düşülmüştü)
+  const nodeRegions = [...new Set([...(keep.regions ?? []), ...(removed.regions ?? [])])];
+  if (nodeRegions.length) keep.regions = nodeRegions;
   for (const e of moved) {
     if (e.source === removeId) e.source = keepId;
     if (e.target === removeId) e.target = keepId;

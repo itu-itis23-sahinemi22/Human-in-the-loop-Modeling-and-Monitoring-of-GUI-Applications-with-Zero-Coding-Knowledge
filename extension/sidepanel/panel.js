@@ -477,8 +477,9 @@ let mergeSourceId = null;
 
 function mergeIssue(a, b) {
   if (a.urlKey !== b.urlKey) return 'URL şablonu farklı';
-  const ca = stateCounts(a.elements, settings);
-  const cb = stateCounts(b.elements, settings);
+  const regions = [...new Set([...regionsOf(state, a), ...(b.regions ?? [])])]; // background.js > mergeRegions
+  const ca = stateCounts(a.elements, settings, regions);
+  const cb = stateCounts(b.elements, settings, regions);
   if (!ca || !cb) return 'eski kayıt biçimi: karşılaştırılamaz';
   return sameCounts(ca, cb) ? null : "edge set farklı: " + countMismatch(ca, cb);
 }
@@ -528,7 +529,8 @@ $('merge-options').onchange = () => {
   $('merge-keep').hidden = false;
 
   // Edge set'ler yalnızca Ayarlar'da kapalı türler yüzünden mi eşit? (tüm türlerle karşılaştır)
-  const all = [stateCounts(node.elements, DEFAULT_SETTINGS), stateCounts(other.elements, DEFAULT_SETTINGS)];
+  const regions = [...new Set([...regionsOf(state, node), ...(other.regions ?? [])])];
+  const all = [stateCounts(node.elements, DEFAULT_SETTINGS, regions), stateCounts(other.elements, DEFAULT_SETTINGS, regions)];
   const hidden = all.every(Boolean) && !sameCounts(...all) ? countMismatch(...all) : null;
   $('merge-warnings').replaceChildren(...(hidden ? [Object.assign(document.createElement('li'), {
     textContent: `Edge set'ler yalnızca Ayarlar'da kapalı türler yüzünden eşit (${hidden}). O türler tekrar açılırsa fark geri gelir ama node tek kalır.`,
@@ -1185,7 +1187,8 @@ function graphWalkerModel() {
       generator: 'random(edge_coverage(100))',
       startElementId: state.startNodeId ?? '',
       properties: {
-        graphRecorder: { format: 'graph-recorder/v5', exportedAt: new Date().toISOString(), settings },
+        // regions: graph geneli dinamik alanlar (varsa; node'unkiler vertex'te). Runner okur (lib/model.js).
+        graphRecorder: { format: 'graph-recorder/v5', exportedAt: new Date().toISOString(), settings, ...(state.regions?.length && { regions: state.regions }) },
       },
       vertices: state.nodes.map((n) => ({
         id: n.id,
@@ -1197,7 +1200,8 @@ function graphWalkerModel() {
           url: n.url,
           urlKey: n.urlKey,
           title: n.title,
-          elements: n.elements, // sayılı küme ({ key, types, count }); state = settings'te işaretli türler
+          elements: n.elements, // sayılı küme ({ key, types, count, scopes? }); state = settings'te işaretli türler
+          ...(n.regions?.length && { regions: n.regions }), // bu node'un dinamik alanları
           viewport: n.viewport, // kümenin alındığı sayfa boyutu (CSS piksel); test aynı boyutta çalıştırılır
           screenshot: n.screenshot,
         },
@@ -1275,7 +1279,7 @@ function emptyScenario() {
 // Senaryonun graph'ı; start, senaryonun başlangıç node'u (seçilen node silindiyse graph'ın başlangıcı).
 function scenarioGraphOf(sc) {
   const start = nodeById(sc.start) ? sc.start : state.startNodeId;
-  return { start, nodes: state.nodes, edges: state.edges };
+  return { start, nodes: state.nodes, edges: state.edges, regions: state.regions ?? [] };
 }
 
 function scenarioGraph() {
@@ -2232,7 +2236,7 @@ async function checkReplay(tab, edges, { startIfClear = true } = {}) {
   const addressDiffers = !sameAddress(address, start.url);
   if (!page && !addressDiffers) return showMessage({ error: 'Bu sekmeye erişilemedi. Sayfayı yenileyip (F5) tekrar deneyin. (chrome:// sayfaları desteklenmez.)' });
   const viewportDiffers = Boolean(page && start.viewport) && viewportText(start.viewport) !== viewportText(page.viewport);
-  const check = page && !viewportDiffers && compareScreen(start, page, settings);
+  const check = page && !viewportDiffers && compareScreen(start, page, settings, replayGraph().regions);
   const reasons = [
     ...(page ? [] : ['Bu sekmedeki sayfa okunamadı (tarayıcının kendi sayfası ya da eklenti yüklenmeden önce açılmış bir sayfa).']),
     ...(page && addressDiffers && viewportDiffers ? [`Sekme başlangıç node'unun ("${start.name}") adresinde değil.`] : []),

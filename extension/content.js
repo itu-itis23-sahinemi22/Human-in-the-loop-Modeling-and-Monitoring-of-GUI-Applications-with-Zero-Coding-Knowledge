@@ -38,6 +38,13 @@ const lastScrollPosition = new WeakMap([[document, { x: Math.round(scrollX), y: 
 // Kaydırma başladığındaki ekran: kaydırılan kutu -> edge set (bkz. onScroll).
 const scrollStartScreen = new WeakMap();
 
+// Kayıtta geçerli dinamik alanlar (fingerprint.js > dynamicScopes): aksiyon hedefinin sırası alanların
+// dışındaki elementlerle hesaplanır. Background her kayıtta storage'a yazar (background.js > save).
+chrome.storage.local.get('recordScopes').then(({ recordScopes }) => { dynamicScopes = recordScopes ?? []; }, () => { });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.recordScopes) dynamicScopes = changes.recordScopes.newValue ?? [];
+});
+
 
 // -----------------------------------------------------------------------------
 // 1) AKSİYON KAYDI

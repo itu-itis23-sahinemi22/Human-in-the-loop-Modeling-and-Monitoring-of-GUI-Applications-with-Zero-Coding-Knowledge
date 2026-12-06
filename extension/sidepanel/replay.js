@@ -31,10 +31,12 @@ const REPLAY_STOPPED = 'Oynatma durduruldu.';
 // actions }), nodes: id -> node, secrets: maskeli alanların değerleri (anahtar: hedefin türü ya da
 // selector; bkz. maskedKeys), onUpdate(replay): her adımda ve aksiyonda çağrılır.
 // scenario: oynatılan senaryo { id, graph } (graph: senaryonun kendi graph'ı; edges ve nodes
-// ondan alınır). Oynatma kullanmaz; replay.scenario'da durur, oynatmaya bağlanan kod (ör.
-// senaryoya özel monitörler) hangi senaryonun hangi graph'ının oynatıldığını buradan okur.
+// ondan alınır). Oynatma buradan yalnızca graph geneli dinamik alanları okur (graph.regions; ekran
+// karşılaştırması). replay.scenario'da durur, oynatmaya bağlanan kod (ör. senaryoya özel monitörler)
+// hangi senaryonun hangi graph'ının oynatıldığını buradan okur.
 // ask(question): element bulunamayınca kullanıcıya sorar (bkz. SORU); { choice: 'candidate', id } |
-// { choice: 'skip' } | { choice: 'stop' } ile çözülen bir Promise döner. Verilmezse sorulmaz, adım düşer.
+// { choice: 'element', fields } | { choice: 'point', x, y } | { choice: 'skip' } | { choice: 'stop' }
+// ile çözülen bir Promise döner. Verilmezse sorulmaz, adım düşer.
 // Döner: { stop(), done } ve done şuna çözülür:
 //   { status: passed | failed | stopped, endNodeId, tabId, steps: [{ edgeId, name, target,
 //     status: pending | running | passed | failed | stopped | skipped, error?, mismatch?,
@@ -130,9 +132,12 @@ async function playRun(replay, edges, nodes) {
 
 // Edge set ve URL şablonu karşılaştırması (oynatmanın başında ve her edge'in sonunda).
 // diff: sayısı farklı her tür; expected node'daki, actual ekrandaki sayı.
-function compareScreen(node, screen, settings) {
-  const expected = stateCounts(node.elements, settings);
-  const actual = stateCounts(screen.elements, settings);
+// graphRegions: oynatılan graph'ın graph geneli dinamik alanları; node'unkiler node'dan (settings.js >
+// regionsOf). İki taraftan da aynı alanlar düşülür.
+function compareScreen(node, screen, settings, graphRegions = []) {
+  const regions = regionsOf({ regions: graphRegions }, node);
+  const expected = stateCounts(node.elements, settings, regions);
+  const actual = stateCounts(screen.elements, settings, regions);
   const diff = expected && actual ? diffCounts(expected, actual).map(({ key, a, b }) => ({ key, expected: a, actual: b })) : [];
   const url = urlKey(screen.url);
   return { ok: Boolean(expected && actual) && url === node.urlKey && diff.length === 0, url, expectedUrl: node.urlKey, diff, screen };
@@ -157,7 +162,7 @@ async function fitStart(replay, start) {
   if (now.width !== target.width || now.height !== target.height) {
     step.warnings.push(`Görünen alan tam tutturulamadı: "${start.name}" ${target.width}×${target.height} boyutunda kaydedildi, ulaşılan ${now.width}×${now.height}.`);
   }
-  const check = compareScreen(start, await inPage(replay, { op: 'settled' }), replay.settings);
+  const check = compareScreen(start, await inPage(replay, { op: 'settled' }), replay.settings, replay.scenario?.graph?.regions);
   if (!check.ok) step.warnings.push(`Oynatma başında ekran "${start.name}" node'una uymuyor: koşu doğru sonuç vermeyebilir.`);
 }
 
@@ -834,7 +839,7 @@ async function verify(replay, node) {
   const deadline = Date.now() + REPLAY_TIMEOUT_MS;
   for (;;) {
     const screen = await inPage(replay, { op: 'settled' });
-    const result = compareScreen(node, screen, replay.settings);
+    const result = compareScreen(node, screen, replay.settings, replay.scenario?.graph?.regions);
     if (result.ok || Date.now() > deadline) return result;
     await pause(replay, 500);
   }

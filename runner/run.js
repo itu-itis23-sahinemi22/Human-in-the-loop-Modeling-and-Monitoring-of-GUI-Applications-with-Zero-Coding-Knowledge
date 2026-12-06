@@ -21,7 +21,7 @@ import { verifyState } from './lib/oracle.js';
 import { INIT_SCRIPT, screenOf, setViewport } from './lib/page.js';
 import { trailLines, writeReports } from './lib/report.js';
 import { coverageOf, graphOf, loadInput } from './lib/scenario.js';
-import { diffCounts, stateCounts, urlKey } from './lib/state.js';
+import { diffCounts, regionsOf, stateCounts, urlKey } from './lib/state.js';
 
 const USAGE = `Kullanım:
   node run.js <senaryo.json> [seçenekler]
@@ -134,12 +134,14 @@ async function runPath(browser, model, edges, index, { timeout, secrets, viewpor
       warnings.length = 0;
       try {
         let broken = null;
-        if (edge) ({ broken, trail: step.trail } = await playEdge(edge, run, model.settings));
+        // Dinamik alanlar: "ekranı değiştirdi mi?" kayıttaki gibi edge'in çıktığı node'un alanlarıyla,
+        // varılan ekran hedef node'unkilerle karşılaştırılır (settings.js > regionsOf)
+        if (edge) ({ broken, trail: step.trail } = await playEdge(edge, run, model.settings, regionsOf(model, model.vertices.get(edge.source))));
         else await run.page.goto(model.start.url);
         if (broken) {
           step.error = `Aksiyon ${broken.index + 1}/${edge.actions.length} ("${broken.action.label}") oynatılamadı: ${broken.error.message.split('\n')[0]}`;
         } else {
-          const verdict = await verifyState(run.page, target, model.settings, { timeout });
+          const verdict = await verifyState(run.page, target, model.settings, { timeout, regions: regionsOf(model, target) });
           if (!verdict.ok) step.mismatch = mismatchOf(verdict, target);
         }
       } catch (error) {
@@ -222,14 +224,14 @@ function createRun(context, options) {
 // aktif sekmeyi değiştirebilir; her aksiyon o anki aktif sayfada oynatılır.
 // Her aksiyondan sonra varılan ekran ölçülür (trail, bkz. traceOf): adım kalınca hangi
 // aksiyonda kayıttan sapıldığı görülsün. broken: oynatılamayan ilk aksiyon, yoksa null.
-async function playEdge(edge, run, settings) {
+async function playEdge(edge, run, settings, regions) {
   const trail = [];
   let before = await screenOf(run.page).catch(() => null);
   for (const [index, action] of edge.actions.entries()) {
     try {
       await playAction(run.page, action, run);
       const after = await screenOf(run.page);
-      trail.push(traceOf(action, before, after, await scrollOf(run.page, action), settings));
+      trail.push(traceOf(action, before, after, await scrollOf(run.page, action), settings, regions));
       before = after;
     } catch (error) {
       trail.push({ label: action.label, error: error.message.split('\n')[0], deviations: [] });
@@ -242,8 +244,8 @@ async function playEdge(edge, run, settings) {
 // Aksiyonun izi: ekranı değiştirdi mi (kayıttakiyle karşılaştırılır; işaretsiz eski kayıtlarda
 // karşılaştırılmaz) ve aksiyonun kendi hedefi tuttu mu: kaydırmada varılan konum, yakınlaştırma
 // ve pencere boyutunda görünen alan. Tutmayan her şey bir sapmadır (deviations).
-function traceOf(action, before, after, scroll, settings) {
-  const changed = before ? diffCounts(stateCounts(before.elements, settings), stateCounts(after.elements, settings)).length > 0
+function traceOf(action, before, after, scroll, settings, regions = []) {
+  const changed = before ? diffCounts(stateCounts(before.elements, settings, regions), stateCounts(after.elements, settings, regions)).length > 0
     || urlKey(before.url) !== urlKey(after.url) : null;
   const deviations = [];
   if (typeof action.changed === 'boolean' && changed !== null && changed !== action.changed) {

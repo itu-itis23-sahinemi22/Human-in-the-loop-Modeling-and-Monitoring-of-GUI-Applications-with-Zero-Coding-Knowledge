@@ -54,6 +54,10 @@ function settled() {
 // Ekranda tıklanabilen elementlerin SAYILI kümesi (multiset): her anahtar, uyduğu
 // etkileşimli türler ve ekranda kaç tane olduğu:
 //   [{ key: "button:Sil", types: ["button"], count: 5 }, { key: "input:user-name", types: ["input"], count: 1 }]
+// Kapsamı olan elementler için ayrıca scopes: hangi kapsam zincirinde kaç tane (scopeChain):
+//   { key: "a", types: ["a"], count: 30, scopes: [{ chain: ["main#content", "div#mp-itn"], count: 12 }, …] }
+// Zinciri boş olanlar listelenmez (count'un kalanı). Dinamik alan sonradan işaretlense de node'un
+// sayılarından o alanın içindekiler düşülebilsin diye saklanır (settings.js > stateCounts).
 // Küme değil sayılı küme: her element olası bir edge'dir; aynı butondan 5 tane olan ekran
 // ile 4 tane olan ekranın edge set'i farklıdır. Türler, Ayarlar filtresi için saklanır;
 // hangilerinin state'e gireceğine background karar verir (ayar sonradan değişse de eski
@@ -66,15 +70,23 @@ function fingerprint() {
 
 // Elementleri anahtar + tür grubuna göre sayar (yukarıdaki biçim).
 function countElements(visible) {
-  const groups = new Map(); // "anahtar|türler" -> { key, types, count }
+  const groups = new Map(); // "anahtar|türler" -> { key, types, count, chains: Map("zincir" -> { chain, count }) }
   for (const el of visible) {
     const key = elementKey(el);
     const types = INTERACTABLE_TYPES.filter((t) => el.matches(t.selector)).map((t) => t.selector);
     const id = key + '|' + types.join(' ');
-    if (groups.has(id)) groups.get(id).count++;
-    else groups.set(id, { key, types, count: 1 });
+    const group = groups.get(id) ?? { key, types, count: 0, chains: new Map() };
+    groups.set(id, group);
+    group.count++;
+    const chain = scopeChain(el);
+    if (!chain.length) continue;
+    const scope = group.chains.get(chain.join(' > ')) ?? { chain, count: 0 };
+    group.chains.set(chain.join(' > '), scope);
+    scope.count++;
   }
-  return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key) || a.types.join().localeCompare(b.types.join()));
+  return [...groups.values()]
+    .map(({ chains, ...group }) => (chains.size ? { ...group, scopes: [...chains.values()] } : group))
+    .sort((a, b) => a.key.localeCompare(b.key) || a.types.join().localeCompare(b.types.join()));
 }
 
 // Kullanıcının ŞU AN etkileşime girebileceği elementler, yani node'un edge set'i.
@@ -167,17 +179,32 @@ function functionText(el) {
 // için (bkz. fingerprint) aynı state sayılan her ekranda "bu türün n'incisi" de bulunur.
 // Tekrar oynatırken önce bu hedef, bulunamazsa selector kullanılır. Element o an ekranda
 // tıklanabilir değilse index null'dır.
-function targetOf(el, visible = interactableElements()) {
+// Dinamik alan varken (dynamicScopes) alanın DIŞINDAKİ element alanın içindekiler sayılmadan
+// numaralanır: alan büyüyüp küçülse de sırası kaymaz. Hedef bunu outside'da taşır (sayılmayan
+// alanlar); oynatma alanları bilmeden aynı sırayı bulur (targetElement). Alanın içindeki element
+// her zamanki gibi bütün elementler arasında numaralanır (içerik değişince sırası zaten tutmaz).
+function targetOf(el, visible = interactableElements(), scopes = dynamicScopes) {
   const key = elementKey(el);
-  const index = visible.filter((x) => elementKey(x) === key).indexOf(el);
-  return { key, index: index >= 0 ? index + 1 : null };
+  const outside = scopes.length && !inScopes(el, scopes) ? scopes : null;
+  const index = visible.filter((x) => elementKey(x) === key && !(outside && inScopes(x, outside))).indexOf(el);
+  return { key, index: index >= 0 ? index + 1 : null, ...(outside && { outside: [...outside] }) };
 }
 
 // targetOf'un tersi: hedefin şu anki ekrandaki elementi, yoksa null. Runner aksiyonu
 // tekrar oynatırken elementi bununla bulur.
-function targetElement({ key, index }) {
+function targetElement({ key, index, outside }) {
   if (!index) return null;
-  return interactableElements().filter((el) => elementKey(el) === key)[index - 1] ?? null;
+  return interactableElements().filter((el) => elementKey(el) === key && !(outside?.length && inScopes(el, outside)))[index - 1] ?? null;
+}
+
+// Kayıtta geçerli dinamik alanlar (graph geneli + şu anki node'unkiler; settings.js > regionsOf).
+// Eklentide content.js storage'dan doldurur (background.js > save: recordScopes). Runner'da boş kalır:
+// hedef alanları kendi taşır (outside).
+let dynamicScopes = [];
+
+// Element bu kapsamlardan birinin içinde mi (kapsam zincirinde adı geçiyor mu)?
+function inScopes(el, scopes) {
+  return scopeChain(el).some((name) => scopes.includes(name));
 }
 
 // Sayfanın görünen alanı: CSS piksel boyutu ve piksel oranı (yakınlaştırmayı da içerir).
