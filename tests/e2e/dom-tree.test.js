@@ -206,7 +206,8 @@ function check(name, ok, detail = '') {
     const recording = await panel.evaluate(() => state.tabId);
     await panel.evaluate(() => { state.tabId = -1; });
     await openMenu('button#buy');
-    check('kayıt başka sekmedeyken: butonlar kapalı, neden yazıyor', await panel.evaluate(() => [...document.querySelectorAll('#dom-tree-menu button')].every((b) => b.disabled)
+    // Dinamik alan işaretleme kayıt dışında da açık (yalnızca graph geneli seçilebilir): tıklama butonları kapalı
+    check('kayıt başka sekmedeyken: tıklama butonları kapalı, neden yazıyor', await panel.evaluate(() => [...document.querySelectorAll('#dom-tree-menu button:not(.menu-region)')].every((b) => b.disabled)
       && document.querySelector('#dom-tree-menu .menu-note').textContent.includes('kaydedilmiyor')));
     await panel.evaluate((id) => { state.tabId = id; document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); }, recording);
     check('Esc ile menü kapandı', await panel.evaluate(() => document.getElementById('dom-tree-menu').hidden));
