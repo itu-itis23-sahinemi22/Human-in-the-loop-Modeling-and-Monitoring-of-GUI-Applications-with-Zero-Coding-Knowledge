@@ -377,6 +377,10 @@ async function locate(replay, action, step, flash = true, hidden = false) {
 //   - aday: sayfadaki adaylar (fingerprint.js > locatorCandidates; content.js > ADAYLAR). Seçilenin
 //     locator'ları yeniden çıkarılır (o tek aksiyonu yeniden kaydetmek gibi), aksiyon hem burada (oynatılan
 //     kopya) hem ana graph'ta güncellenir (background.js > setLocators); element yeniden aranır.
+//   - ağaçtan seç: "Ekrandaki elementler" kartında bir satır (sidepanel/dom-tree.js > pickTreeElement);
+//     adaydaki gibi, locator'lar o elementten.
+//   - ekranda göster (önerilmez): kullanıcının sayfada tıkladığı nokta 'point' locator'ı olarak öne geçer
+//     (pointFields); bundan sonraki her oynatmada adıma "koordinatla tıklandı" uyarısı yazılır.
 //   - atla: aksiyon oynatılmaz, adıma uyarı yazılır, sıradaki aksiyona geçilir (playRun).
 //   - durdur: oynatma durur.
 // Cevap beklenirken oynatma durdurulursa (Durdur, hata ayıklama çubuğunda "İptal") soru kapanır.
@@ -389,30 +393,60 @@ async function askElement(replay, action, step, tried) {
     answer = await Promise.race([replay.ask(replay.question), untilStopped(replay)]);
   } finally {
     replay.question = null;
-    await inPage(replay, { op: 'mark', id: null }).catch(() => { });
+    // Adayın çerçevesi ve nokta gösterme katmanı sayfada kalmasın. Doğrudan gönderilir (inPage değil):
+    // oynatma durdurulduysa inPage hiç göndermezdi.
+    const tidy = (request) => chrome.tabs.sendMessage(replay.tabId, { type: 'REPLAY', ...request }, { frameId: 0 }).catch(() => { });
+    await tidy({ op: 'mark', id: null });
+    await tidy({ op: 'pickPoint', cancel: true });
     replay.update();
   }
   checkStopped(replay);
   if (answer?.choice === 'skip') {
     throw Object.assign(new Error(`"${action.label}": element bulunamadı (denenenler: ${tried ?? 'yok'}); aksiyon atlandı.`), { skip: true });
   }
-  if (answer?.choice !== 'candidate') {
+  let fields;
+  if (answer?.choice === 'candidate') {
+    fields = await inPage(replay, { op: 'adopt', id: answer.id });
+    if (fields.missing) throw new Error('seçilen element artık sayfada yok.');
+  } else if (answer?.choice === 'element') {
+    fields = answer.fields; // ağaçtan seçilen (sidepanel/dom-tree.js > pickTreeElement)
+  } else if (answer?.choice === 'point') {
+    fields = pointFields(action, answer);
+  } else {
     replay.stop(`Oynatma durduruldu: "${action.label}" elementi bulunamadı.`);
     checkStopped(replay);
   }
-  const fields = await inPage(replay, { op: 'adopt', id: answer.id });
-  if (fields.missing) throw new Error('seçilen element artık sayfada yok.');
   const edge = replay.edges[replay.step];
   const index = replay.action;
   const fixed = withLocators(action, fields); // settings.js
-  const saved = await chrome.runtime.sendMessage({ type: 'SET_LOCATORS', edgeId: edge.id, index, time: action.time, locators: fixed.locators, profile: fixed.profile })
-    .catch((error) => ({ error: error.message }));
+  const saved = await chrome.runtime.sendMessage({
+    type: 'SET_LOCATORS', edgeId: edge.id, index, time: action.time,
+    locators: fixed.locators, profile: fixed.profile, preferred: fixed.preferred,
+  }).catch((error) => ({ error: error.message }));
   for (const key of Object.keys(action)) delete action[key];
   Object.assign(action, fixed); // oynatılan kopyadaki aksiyon da (koşu yeni locator'larla sürer)
   replay.fixes.push({ edgeId: edge.id, index, label: action.label });
+  const what = answer.choice === 'point' ? 'gösterdiğiniz nokta' : 'seçtiğiniz element';
   warnStep(step, saved?.error
-    ? `"${action.label}": seçtiğiniz element kullanıldı, ama ana graph'a yazılamadı (${saved.error}).`
-    : `"${action.label}": element bulunamadı; seçtiğiniz element kullanıldı ve aksiyonun locator'ları güncellendi.`);
+    ? `"${action.label}": ${what} kullanıldı, ama ana graph'a yazılamadı (${saved.error}).`
+    : answer.choice === 'point'
+      ? `"${action.label}": element bulunamadı; gösterdiğiniz nokta kaydedildi, aksiyon bundan sonra önce bu noktayla (koordinatla) oynatılır.`
+      : `"${action.label}": element bulunamadı; seçtiğiniz element kullanıldı ve aksiyonun locator'ları güncellendi.`);
+}
+
+// Kullanıcının ekranda gösterdiği nokta (sorunun "Ekranda göster" seçeneği; önerilmez): 'point' locator'ı
+// listenin başına eklenir ve öncelikli olur (preferred); kayıttaki locator'lar listede kalır. Tarif aynı
+// kalır (nokta bir elementi anlatmaz). Locator'ları olmayan eski kayıtta liste target ve selector'dan.
+function pointFields(action, { x, y }) {
+  const old = action.locators?.length ? action.locators : [
+    ...(action.target?.index ? [{ kind: 'target', value: action.target }] : []),
+    ...(action.selector ? [{ kind: 'css', value: action.selector }] : []),
+  ];
+  return {
+    locators: [{ kind: 'point', value: { x: Math.round(x), y: Math.round(y) }, matches: 1 }, ...old.filter((l) => l.kind !== 'point')],
+    profile: action.profile,
+    preferred: 'point',
+  };
 }
 
 // Oynatma durdurulunca çözülür (soru beklerken Durdur ya da "İptal").

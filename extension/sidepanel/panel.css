@@ -886,6 +886,15 @@ dialog.alert .choice .hint {
   color: var(--muted);
 }
 
+/* Yazı gibi görünen buton (sorunun "ağaçtan seçin" / "ekranda gösterin" seçenekleri) */
+button.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--primary);
+  text-decoration: underline;
+}
+
 #replay-secrets .field input {
   font-family: inherit;
 }

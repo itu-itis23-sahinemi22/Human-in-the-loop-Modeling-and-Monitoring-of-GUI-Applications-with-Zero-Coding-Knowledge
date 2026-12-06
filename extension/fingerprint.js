@@ -291,7 +291,8 @@ function locatorMatches({ kind, value }) {
 // Döner:
 //   { el, kind, first, note, tried }  bulundu. first: listedeki ilk locator mıydı; değilse note adıma
 //                                     yazılacak uyarıdır (hangileri tutmadı, hangisiyle bulundu, başka
-//                                     hangi locator'lar aynı elementi gösteriyor)
+//                                     hangi locator'lar aynı elementi gösteriyor). Nokta ile bulunduysa
+//                                     point: { x, y } (tıklanacak yer) ve note her zaman vardır.
 //   { el: null, tried }               bulunamadı
 // tried: denenenler ve eşleşme sayıları, okunur metin ("tür + sıra 0, rol + ad 2, CSS 0").
 const LOCATOR_NAMES = { target: 'tür + sıra', testId: 'test id', id: 'id', role: 'rol + ad', label: 'etiket', name: 'name', text: 'yazı', css: 'CSS', point: 'nokta' };
@@ -306,6 +307,12 @@ function resolveLocators(ref) {
     tried.push({ kind: locator.kind, matches: found.length });
     if (found.length !== 1) continue;
     const el = found[0];
+    // Nokta: her oynatmada uyarılır; tıklama elementin ortasına değil bu noktaya yapılır (point).
+    if (locator.kind === 'point') {
+      const { x, y } = locator.value;
+      const note = `"${ref.label ?? ''}": oynatmada gösterilen noktaya (${Math.round(x)}, ${Math.round(y)}) koordinatla tıklandı; sayfa düzeni değişirse yanlış yere tıklar (önerilmez).`;
+      return { el, kind: 'point', point: { x, y }, first: true, note, tried: triedText() };
+    }
     if (i === 0) return { el, kind: locator.kind, first: true, note: null, tried: triedText() };
     const failed = tried.slice(0, -1).map((t) => `${LOCATOR_NAMES[t.kind] ?? t.kind} (${t.matches} eşleşme)`).join(', ');
     const agree = list.slice(i + 1).filter((l) => l.kind !== 'point' && locatorMatches(l).includes(el)).map((l) => LOCATOR_NAMES[l.kind] ?? l.kind);
@@ -356,6 +363,19 @@ function locatorCandidates(ref, profile = ref.profile) {
     .filter((c) => c.score >= CANDIDATE_MIN_SCORE)
     .sort((a, b) => b.score - a.score)
     .slice(0, CANDIDATE_LIMIT);
+}
+
+// Adaylar okunur metin olarak: [{ label, score, reasons }]. Runner'ın raporu kullanır (panelde
+// content.js > findCandidates elementleri de saklar).
+function candidateList(ref, profile = ref.profile) {
+  return locatorCandidates(ref, profile).map(({ el, score, reasons }) => ({ label: candidateLabel(el), score, reasons }));
+}
+
+// 'button "Log in"' ya da 'input "E-posta"': etiket ve kullanıcının gördüğü ad. Form alanında
+// etiketi (formLabel), değeri asla (şifre olabilir).
+function candidateLabel(el) {
+  const name = isFormField(el) ? formLabel(el) || el.getAttribute('name') || '' : visibleText(el);
+  return `${el.tagName.toLowerCase()}${name ? ` "${name}"` : ''}`;
 }
 
 // Kayıttaki tarif ile bir elementin benzerliği: [[puan, neden], …]

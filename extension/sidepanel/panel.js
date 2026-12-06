@@ -1904,12 +1904,16 @@ function renderReplay() {
 // SORU: oynatmada hiçbir locator elementi bulamadı (replay.js > askElement). Oynatma cevabı bekler.
 // Seçenekler sayfadaki adaylardır (fingerprint.js > locatorCandidates), ilki önerilen ve seçili gelir;
 // üzerine gelinen aday sayfada mavi çerçeveyle gösterilir. Aday yoksa ekran beklenen ekran olmayabilir.
-// Cevap: { choice: 'candidate', id } (Seçilenle devam et) | { choice: 'skip' } | { choice: 'stop' }.
-let replayAsk = null; // { question, resolve }: cevap bekleyen soru
+// Listede yoksa: Ekrandaki elementler kartından seçilir (satırdaki "Bu element"; dom-tree.js >
+// pickTreeElement) ya da sayfada tıklanacak nokta gösterilir (önerilmez; content.js > NOKTA GÖSTERME).
+// Cevap: { choice: 'candidate', id } (Seçilenle devam et) | { choice: 'element', label, fields } (ağaç) |
+// { choice: 'point', x, y } | { choice: 'skip' } | { choice: 'stop' }.
+let replayAsk = null; // { question, resolve, picking }: cevap bekleyen soru; picking: nokta gösteriliyor
+let shownAsk = null;  // seçenekleri çizilen soru (yeniden çizimde kullanıcının seçimi sıfırlanmasın)
 
 function askReplay(question) {
   return new Promise((resolve) => {
-    replayAsk = { question, resolve };
+    replayAsk = { question, resolve, picking: false };
     renderReplayAsk();
     $('replay-ask').scrollIntoView({ block: 'nearest' });
   });
@@ -1918,23 +1922,37 @@ function askReplay(question) {
 function answerReplay(answer) {
   const ask = replayAsk;
   replayAsk = null;
+  if (ask?.picking) sendToReplayTab({ op: 'pickPoint', cancel: true }); // sayfadaki katman kalksın
   renderReplayAsk();
   ask?.resolve(answer);
 }
 
+function sendToReplayTab(request) {
+  if (!replay) return Promise.resolve(null);
+  return chrome.tabs.sendMessage(replay.tabId, { type: 'REPLAY', ...request }, { frameId: 0 }).catch(() => null);
+}
+
 function markReplayCandidate(id) {
-  if (replay) chrome.tabs.sendMessage(replay.tabId, { type: 'REPLAY', op: 'mark', id }, { frameId: 0 }).catch(() => { });
+  sendToReplayTab({ op: 'mark', id });
 }
 
 function renderReplayAsk() {
   const question = replay && replayAsk?.question;
   $('replay-ask').hidden = !question;
-  if (!question) return;
+  $('dom-tree-list').classList.toggle('picking', Boolean(question)); // satırlarda "Bu element"
+  if (!question) {
+    shownAsk = null;
+    return;
+  }
   const { label, tried, candidates } = question;
   $('replay-ask-text').textContent = candidates.length
     ? `"${label}" elementi bulunamadı. Şuna tıklayalım mı?`
     : `"${label}" elementi bulunamadı ve ekranda ona benzeyen bir element yok. Ekran beklenen ekran olmayabilir (önceki aksiyon başka bir yere götürmüş olabilir).`;
   $('replay-ask-tried').textContent = `Denenenler (eşleşme sayısı): ${tried ?? 'yok'}`;
+  $('replay-ask-picking').hidden = !replayAsk.picking;
+  $('btn-replay-ask-use').hidden = !candidates.length;
+  if (shownAsk === question) return;
+  shownAsk = question;
   $('replay-ask-options').replaceChildren(...candidates.map((c, i) => {
     const li = document.createElement('li');
     li.innerHTML = '<label><input type="radio" name="replay-ask-choice"><span><span class="name"></span><small></small></span></label>';
@@ -1947,7 +1965,6 @@ function renderReplayAsk() {
     li.onmouseleave = () => markReplayCandidate(null);
     return li;
   }));
-  $('btn-replay-ask-use').hidden = !candidates.length;
 }
 
 $('btn-replay-ask-use').onclick = () => {
@@ -1956,6 +1973,29 @@ $('btn-replay-ask-use').onclick = () => {
 };
 $('btn-replay-ask-skip').onclick = () => answerReplay({ choice: 'skip' });
 $('btn-replay-ask-stop').onclick = () => answerReplay({ choice: 'stop' });
+
+// Ağaçtan seç: Ekrandaki elementler kartı açılır (açılınca ağaç okunur) ve görünür.
+$('btn-replay-ask-tree').onclick = () => {
+  if ($('dom-tree').open) refreshTree(); // dom-tree.js
+  else $('dom-tree').open = true;
+  $('dom-tree').scrollIntoView({ block: 'start' });
+};
+
+// Ekranda göster: sayfaya nokta gösterme katmanı konur; kullanıcı tıklayınca soru noktayla cevaplanır.
+// Esc ya da vazgeç: soru açık kalır.
+$('btn-replay-ask-point').onclick = async () => {
+  const ask = replayAsk;
+  if (!ask || ask.picking) return;
+  ask.picking = true;
+  renderReplayAsk();
+  await chrome.tabs.update(replay.tabId, { active: true }).catch(() => { }); // kullanıcı sayfada tıklayacak
+  const point = await sendToReplayTab({ op: 'pickPoint' });
+  if (replayAsk !== ask) return; // bu arada cevaplandı ya da oynatma durdu
+  ask.picking = false;
+  if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) return answerReplay({ choice: 'point', x: point.x, y: point.y });
+  renderReplayAsk();
+};
+$('btn-replay-ask-point-cancel').onclick = () => sendToReplayTab({ op: 'pickPoint', cancel: true });
 
 function replayStatusText(shown, running) {
   const total = shown.steps.length;

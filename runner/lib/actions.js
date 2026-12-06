@@ -13,14 +13,14 @@ import { urlKey } from './state.js';
 //        track(page), activate(page), forget(page), cdp(page) } (bkz. run.js > createRun)
 export async function playAction(page, action, run) {
   switch (action.type) {
-    case 'click': return (await elementOf(page, action, run)).click({ timeout: run.timeout });
+    case 'click': return pointer(page, action, run, (element, at) => element.click({ ...at, timeout: run.timeout }));
     // Hızlı art arda tıklama: Playwright basıp bırakmaları arada beklemeden, artan clickCount'la gönderir.
     // bot işaretliyse hepsi bir anda (botClick).
     case 'multiclick':
       if (action.bot) return botClick(page, action, run);
-      return (await elementOf(page, action, run)).click({ clickCount: action.count, timeout: run.timeout });
-    case 'contextmenu': return (await elementOf(page, action, run)).click({ button: 'right', timeout: run.timeout });
-    case 'hover': return (await elementOf(page, action, run)).hover({ timeout: run.timeout });
+      return pointer(page, action, run, (element, at) => element.click({ ...at, clickCount: action.count, timeout: run.timeout }));
+    case 'contextmenu': return pointer(page, action, run, (element, at) => element.click({ ...at, button: 'right', timeout: run.timeout }));
+    case 'hover': return pointer(page, action, run, (element, at) => element.hover({ ...at, timeout: run.timeout }));
     case 'focus': return (await elementOf(page, action, run)).focus();
     case 'input': return fill(await elementOf(page, action, run, true), valueOf(action, run.secrets), run, action);
     case 'enter': return (await elementOf(page, action, run)).press('Enter', { timeout: run.timeout });
@@ -129,33 +129,63 @@ async function selectText(page, action, run) {
 // resolveLocators; panelde de aynısı). Element sayfa durulduktan sonra da gelebilir: timeout boyunca
 // tekrar denenir. İlk locator tutmayıp başkası bulduysa uyarı yazılır (hangileri tutmadı, hangisiyle
 // bulundu). hidden: görünmeyen checkbox / radio da kabul edilir (yalnızca doldurma; bkz. checkHidden).
-async function elementOf(page, action, { timeout, warn }, hidden = false) {
+async function elementOf(page, action, run, hidden = false) {
+  return (await locateElement(page, action, run, hidden)).element;
+}
+
+// Fareyle yapılan aksiyon (tıkla, çoklu tıkla, sağ tık, üzerine gel): do(element, at). at, elementin
+// kullanıcının oynatmada gösterdiği noktayla bulunduğunda tıklanacak yerdir ({ position }; Playwright'ın
+// elemente göre konumu); yoksa boştur ve Playwright elementin ortasına tıklar.
+async function pointer(page, action, run, act) {
+  const { element, position } = await locateElement(page, action, run);
+  return act(element, position ? { position } : {});
+}
+
+// { element, position }. Bulunamazsa hata: denenen locator'lar ve sayfadaki benzer elementler (panel bu
+// durumda kullanıcıya sorar; runner soramaz, raporda adaylar görünür: fingerprint.js > candidateList).
+async function locateElement(page, action, { timeout, warn }, hidden = false) {
   const deadline = Date.now() + timeout;
   for (;;) {
     const found = await resolveElement(page, action);
     if (found?.element) {
       if (found.note) warn(found.note);
-      return found.element;
+      return { element: found.element, position: found.position };
     }
     if (hidden && action.selector && !action.target?.index) {
       const locator = page.locator(action.selector).first();
-      if (await isCheckbox(locator)) return locator;
+      if (await isCheckbox(locator)) return { element: locator, position: null };
     }
     if (Date.now() > deadline) {
-      throw new Error(`"${action.label}" elementi bulunamadı (denenenler: ${found?.tried ?? 'sayfaya ulaşılamadı'}).`);
+      throw new Error(`"${action.label}" elementi bulunamadı (denenenler: ${found?.tried ?? 'sayfaya ulaşılamadı'}). ${await candidatesText(page, action)}`);
     }
     await page.waitForTimeout(200);
   }
 }
 
-// Sayfada resolveLocators: { element (ElementHandle ya da null), note, tried }. Sayfa değişiyorsa null.
+// Hata mesajı için sayfadaki adaylar: 'Benzeyen elementler: button "Log in" (önerilen; aynı ad, …), …'.
+async function candidatesText(page, { target, selector, locators, preferred, label, profile }) {
+  const list = await page.evaluate((ref) => window.__graphRecorder?.candidateList(ref) ?? null, { target, selector, locators, preferred, label, profile })
+    .catch(() => null);
+  if (!list) return '';
+  if (!list.length) return 'Ekranda ona benzeyen bir element yok; ekran beklenen ekran olmayabilir.';
+  return `Benzeyen elementler: ${list.map((c, i) => `${c.label} (${[...(i === 0 ? ['önerilen'] : []), c.reasons.join(', ')].join('; ')})`).join(', ')}.`;
+}
+
+// Sayfada resolveLocators: { element (ElementHandle ya da null), position, note, tried }. Sayfa değişiyorsa
+// null. position: element noktayla bulunduysa tıklanacak yer, elementin dolgu kutusunun sol üstüne göre.
 async function resolveElement(page, { target, selector, locators, preferred, label }) {
   try {
     const handle = await page.evaluateHandle((ref) => {
       const found = window.__graphRecorder?.resolveLocators(ref);
-      return found ? { el: found.el, note: found.first ? null : found.note, tried: found.tried } : null;
+      if (!found) return null;
+      let position = null;
+      if (found.point) {
+        const box = found.el.getBoundingClientRect();
+        position = { x: found.point.x - box.left - found.el.clientLeft, y: found.point.y - box.top - found.el.clientTop };
+      }
+      return { el: found.el, position, note: found.note, tried: found.tried };
     }, { target, selector, locators, preferred, label });
-    const info = await handle.evaluate((h) => h && { note: h.note, tried: h.tried });
+    const info = await handle.evaluate((h) => h && { note: h.note, tried: h.tried, position: h.position });
     const el = info ? await handle.getProperty('el') : null;
     await handle.dispose();
     const element = el?.asElement() ?? null;
@@ -173,11 +203,12 @@ async function resolveElement(page, { target, selector, locators, preferred, lab
 // beklenmeden yazılır, sayfa ilk tıklamaya tepki veremeden ötekiler de gelir (çift sipariş, çift
 // gönderim gibi hatalar böyle görülür). clickCount yine artar (sayfa dblclick'i de görür).
 async function botClick(page, action, run) {
-  const element = await elementOf(page, action, run);
-  await element.hover({ timeout: run.timeout }); // tıklamadaki gibi: görünür, sabit, üstü kapalı değil
+  const { element, position } = await locateElement(page, action, run);
+  await element.hover({ ...(position && { position }), timeout: run.timeout }); // tıklamadaki gibi: görünür, sabit, üstü kapalı değil
   const box = await element.boundingBox();
   if (!box) throw new Error(`"${action.label}" elementinin yeri ölçülemedi.`);
-  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  // Kullanıcının gösterdiği nokta (yaklaşık: kenarlık kalınlığı kadar kayabilir) ya da elementin ortası
+  const at = position ? { x: box.x + position.x, y: box.y + position.y } : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   const cdp = run.cdp(page);
   const sent = [];
   for (let clickCount = 1; clickCount <= action.count; clickCount++) {

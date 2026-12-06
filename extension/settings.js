@@ -126,12 +126,13 @@ function diffCounts(a, b) {
 // Aksiyonun, kullanıcının oynatmada seçtiği elementin locator'larıyla yeni hali (docs/04 > Aksiyon >
 // recordedLocators). Panel oynatılan kopyada (sidepanel/replay.js > askElement), background ana graph'ta
 // (background.js > setLocators) aynı şekilde kullanır. target ve selector da yeni elementten gelir;
-// kayıttaki liste ilk düzeltmede recordedLocators'ta kalır, sonrakiler onu değiştirmez.
-function withLocators({ preferred: _old, ...action }, { locators, profile }) {
+// kayıttaki liste ilk düzeltmede recordedLocators'ta kalır, sonrakiler onu değiştirmez. preferred: önce
+// denenecek locator türü (kullanıcı ekranda nokta gösterdiyse 'point'); verilmezse eskisi de kalkar.
+function withLocators({ preferred: _old, ...action }, { locators, profile, preferred }) {
   const target = locators.find((l) => l.kind === 'target')?.value;
   const css = locators.find((l) => l.kind === 'css')?.value;
   return {
-    ...action, locators, profile,
+    ...action, locators, profile, ...(preferred && { preferred }),
     ...(target && { target }), ...(css && { selector: css }),
     // Locator'ları olmayan eski kayıtta kayıttaki hedef ve selector (oynatmanın da denediği ikisi)
     recordedLocators: action.recordedLocators ?? action.locators ?? [

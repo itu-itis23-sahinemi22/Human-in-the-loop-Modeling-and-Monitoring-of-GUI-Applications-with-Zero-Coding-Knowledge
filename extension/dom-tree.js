@@ -9,6 +9,9 @@
 //   panel → { type: 'DOM_TREE_HIGHLIGHT', id }  sayfa → { ok: true } | { gone: true }
 //   panel → { type: 'DOM_TREE_CLICK', id, count, bot }  sayfa → { label } | { choose } | { gone: true } | { error }
 //   panel → { type: 'DOM_TREE_CHOOSE', id, index }      sayfa → { label, unchanged? } | { gone: true } | { error }
+//   panel → { type: 'DOM_TREE_ADOPT', id }  sayfa → { label, locators, profile } | { gone: true }
+//            oynatmanın sorusunda "Bu element": satırın elementinin locator'ları ve tarifi (fingerprint.js >
+//            locatorFields; plan > C, ağaçtan seç)
 // choose: tıklanan yer bir açılır listeydi; { label, options: [{ text, disabled, selected }] }. Panel
 // seçenekleri listeler, seçilenin sırası (index) DOM_TREE_CHOOSE ile gelir.
 // tree: [{ id, tag, text, key, interactive, children }]. id, elementin son ağaçtaki sırasıdır;
@@ -23,7 +26,7 @@
 //      altındaki içeriği birden fazla dala ayırıyorsa gösterilir; tek çocuklu zincirler katlanır.
 // iframe'lerin ve shadow DOM'un içi gösterilmez (content script yalnızca ana çerçevede çalışır).
 // fingerprint.js ve content.js ile aynı dünyada çalışır, onların tanımlarını kullanır (INTERACTIVE,
-// isInteractable, elementKey, visibleText, isFormField, fieldName); buradaki adlar onları ezmesin
+// isInteractable, elementKey, visibleText, isFormField, fieldName, locatorFields, candidateLabel); buradaki adlar onları ezmesin
 // diye dosyanın tamamı bir kapanış içindedir (monitor-probe.js gibi).
 // =============================================================================
 
@@ -208,6 +211,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse(el?.isConnected ? chooseFromPanel(el, message.index) : { gone: true });
     }
     if (message?.type === 'DOM_TREE') sendResponse(domTree());
+    if (message?.type === 'DOM_TREE_ADOPT') {
+      const el = elements[message.id];
+      sendResponse(el?.isConnected ? { label: candidateLabel(el), ...locatorFields(el) } : { gone: true });
+    }
     if (message?.type === 'DOM_TREE_HIGHLIGHT') sendResponse(highlight(message.id));
   } catch (error) {
     sendResponse({ error: error.message });

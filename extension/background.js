@@ -1221,13 +1221,14 @@ function withBot({ bot: _old, ...action }, bot) {
 // id'si ve sırasıyla bulunur; ana graph kopyadan sonra değiştiyse zamanı (time) tutmaz, yazılmaz. Edge
 // "düzenlendi" sayılmaz (aksiyonlar aynı); eski locator'lar aksiyonun recordedLocators'ında kalır.
 // Geri alınabilir.
-function setLocators(state, edgeId, index, time, { locators, profile }) {
+function setLocators(state, edgeId, index, time, { locators, profile, preferred }) {
   const edge = state.edges.find((e) => e.id === edgeId);
   const action = edge?.actions[index];
   if (!action || action.time !== time) throw new Error("aksiyon ana graph'ta bulunamadı (edge değişmiş ya da silinmiş olabilir)");
   if (!Array.isArray(locators) || !locators.length) throw new Error('locator listesi boş');
+  if (preferred && !locators.some((l) => l.kind === preferred)) throw new Error(`öncelikli locator (${preferred}) listede yok`);
   pushUndo(state, { kind: 'locators', edgeId, index, action });
-  edge.actions[index] = withLocators(action, { locators, profile });
+  edge.actions[index] = withLocators(action, { locators, profile, preferred });
   return save(state);
 }
 

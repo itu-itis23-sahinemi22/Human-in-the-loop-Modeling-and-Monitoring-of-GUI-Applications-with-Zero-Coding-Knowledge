@@ -8,7 +8,8 @@
 //     panele de gelir (chrome.runtime.sendMessage eklentinin bütün sayfalarına gider),
 //   - sekme değişince ve sayfa yüklenince, Yenile'ye basınca.
 // Satıra sağ tık: elemente tıkla / çoklu tıkla (SAĞ TIK MENÜSÜ). Tıklamayı ve kaydı sayfa yapar
-// (content.js > clickFromPanel); bu dosya graph state'ine yazmaz. panel.js'ten sonra yüklenir, onun
+// (content.js > clickFromPanel); bu dosya graph state'ine yazmaz. Oynatmada element bulunamayıp panel
+// sorarken satırda "Bu element" çıkar: soru o elementle cevaplanır (pickTreeElement). panel.js'ten sonra yüklenir, onun
 // $'ını, state'ini, replay'ini ve showMessage'ını kullanır.
 // =============================================================================
 
@@ -88,12 +89,17 @@ function treeItem(node, path) {
   const li = document.createElement('li');
   const row = document.createElement(node.children.length ? 'summary' : 'div');
   row.className = node.interactive ? 'dom-row interactive' : 'dom-row';
-  row.innerHTML = '<span class="dom-tag"></span> <span class="dom-text"></span> <code></code>';
+  row.innerHTML = '<span class="dom-tag"></span> <span class="dom-text"></span> <code></code> <button type="button" class="dom-pick">Bu element</button>';
   row.querySelector('.dom-tag').textContent = node.tag;
   row.querySelector('.dom-text').textContent = node.text ? `"${node.text}"` : '';
   row.querySelector('code').textContent = node.key ?? '';
   row.title = [node.tag, node.text, node.key].filter(Boolean).join(' · ') + (node.interactive ? ' · etkileşimli (edge set\'inde)' : '') + ' · sağ tık: tıkla';
   row.onmouseenter = () => highlightElement(node.id);
+  row.querySelector('.dom-pick').onclick = (event) => {
+    event.preventDefault(); // summary'deki buton dalı açıp kapatmasın
+    event.stopPropagation();
+    pickTreeElement(node);
+  };
   row.oncontextmenu = (event) => {
     event.preventDefault();
     openTreeMenu(node, event);
@@ -248,6 +254,22 @@ async function treeRequestToPage(message) {
     return null;
   }
   return response;
+}
+
+// OYNATMANIN SORUSU: element bulunamadı, kullanıcı ağaçtan seçiyor (plan > C, ağaçtan seç). Soru açıkken
+// satırlarda "Bu element" görünür (panel.js > renderReplayAsk). Satırın elementinin locator'ları ve tarifi
+// sayfadan alınır (../dom-tree.js > DOM_TREE_ADOPT), soru onlarla cevaplanır (sidepanel/replay.js > askElement).
+// Ağaç oynatılan sekmeden okunmuş olmalı.
+async function pickTreeElement(node) {
+  if (!replay || !replayAsk) return showMessage({ error: 'Cevap bekleyen bir soru yok.' }); // panel.js
+  if (treeTabId !== replay.tabId) {
+    scheduleTreeRefresh();
+    return showMessage({ error: 'Ağaç oynatılan sekmeden değil; ağaç yenilendi, tekrar seçin.' });
+  }
+  const response = await treeRequestToPage({ type: 'DOM_TREE_ADOPT', id: node.id });
+  if (!response) return;
+  const { label, locators, profile } = response;
+  answerReplay({ choice: 'element', label, fields: { locators, profile } }); // panel.js
 }
 
 // Satırın elementini sayfada çerçeveler (id null: çerçeve kalkar). Element sayfadan gittiyse

@@ -928,7 +928,11 @@ function sendHover(el) {
 //   locate  : elementin tıklanacak noktası (ekran dışındaysa önce kaydırılır), noktada başka
 //             bir katman var mı, türü; vurgu istenirse element o süre boyunca çerçevelenir.
 //             hidden: element ekranda yoksa gizli checkbox / radio da kabul edilir (bkz.
-//             hiddenToggle); cevap { hidden: true, kind: 'check', checked }, nokta yoktur
+//             hiddenToggle); cevap { hidden: true, kind: 'check', checked }, nokta yoktur.
+//             Element kullanıcının oynatmada gösterdiği noktayla bulunduysa (point locator'ı) nokta
+//             odur, elementin ortası değil; sayfa kaydırılmaz
+//   candidates / mark / adopt : element bulunamayınca panelin sorusu (ADAYLAR)
+//   pickPoint : kullanıcı sayfada tıklanacak yeri gösterir (NOKTA GÖSTERME); { x, y } | { cancelled }
 //   toggle  : gizli checkbox / radio'yu sayfanın içinden tıkla (el.click()); { checked }
 //   focus   : elemente odaklan; select ise içeriğini seç (yazılacak metin eskisinin yerine geçer)
 //   choose  : açılır listede değeri seç
@@ -939,7 +943,7 @@ function sendHover(el) {
 //   clipboardWatch / clipboardSeen : kopyala / kes kısayolundan önce izlemeye başla / sonra ne oldu
 //             (fingerprint.js > PANO); { operation, blocked } ya da null
 //   paste   : odaktaki elemente kayıttaki metinle 'paste' olayı (fingerprint.js > firePaste); { blocked }
-async function replayRequest({ op, target, selector, locators, preferred, label, profile, id, highlight, select, value, x, y, text, start, end, hidden }) {
+async function replayRequest({ op, target, selector, locators, preferred, label, profile, id, highlight, select, value, x, y, text, start, end, hidden, cancel }) {
   if (op === 'settled') {
     await settled();
     return fingerprint();
@@ -955,6 +959,7 @@ async function replayRequest({ op, target, selector, locators, preferred, label,
     markCandidate(null);
     return locatorFields(el); // fingerprint.js: seçilen elementin bütün locator'ları ve tarifi
   }
+  if (op === 'pickPoint') return pickPoint(Boolean(cancel));
   if (op === 'scroll') {
     const box = selector ? document.querySelector(selector) : window;
     if (!box) return { missing: true };
@@ -975,13 +980,15 @@ async function replayRequest({ op, target, selector, locators, preferred, label,
   const { el } = found;
   const fallback = found.note; // ilk locator tutmadı, başkasıyla bulundu: panel adıma uyarı yazar
   if (op === 'locate') {
+    const kind = el.tagName === 'SELECT' ? 'select' : el.type === 'checkbox' || el.type === 'radio' ? 'check' : 'fill';
+    // Kullanıcının gösterdiği nokta: tıklama tam oraya (kaydırılmaz, nokta görünen alana göredir)
+    if (found.point) return { ...found.point, covered: false, fallback, kind, checked: Boolean(el.checked) };
     if (!clickPoint(el)) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     if (highlight) await flash(el, highlight);
     const point = clickPoint(el);
     if (!point) return { missing: true };
     // Noktada başka bir katman (açılan menü, modal) varsa tıklama elemente ulaşmaz.
     const hit = document.elementFromPoint(point.x, point.y);
-    const kind = el.tagName === 'SELECT' ? 'select' : el.type === 'checkbox' || el.type === 'radio' ? 'check' : 'fill';
     return { ...point, covered: !(hit && el.contains(hit)), fallback, kind, checked: Boolean(el.checked) };
   }
   if (op === 'focus') {
@@ -1018,14 +1025,48 @@ let replayCandidates = [];
 function findCandidates(ref, profile) {
   const found = locatorCandidates(ref, profile);
   replayCandidates = found.map((c) => c.el);
-  return found.map((c, id) => ({ id, label: candidateLabel(c.el), score: c.score, reasons: c.reasons }));
+  return found.map((c, id) => ({ id, label: candidateLabel(c.el), score: c.score, reasons: c.reasons })); // candidateLabel: fingerprint.js
 }
 
-// "button "Log in"" ya da "input "E-posta"": etiket ve kullanıcının gördüğü ad (form alanında değeri asla).
-function candidateLabel(el) {
-  const name = isFormField(el) ? fieldName(el) : visibleText(el);
-  return `${el.tagName.toLowerCase()}${name ? ` "${name}"` : ''}`;
+// NOKTA GÖSTERME (sorunun "Ekranda göster" seçeneği; önerilmez): sayfanın üstüne saydam bir katman
+// konur, kullanıcının tıklaması sayfaya ulaşmaz, yalnızca noktayı verir ({ x, y }, görünen alana göre
+// CSS pikseli). Esc ya da panelden vazgeçme (cancel): { cancelled: true }. Aynı anda tek katman olur.
+let pointPicker = null; // { layer, resolve }
+
+function pickPoint(cancel) {
+  if (pointPicker) finishPick({ cancelled: true });
+  if (cancel) return { cancelled: true };
+  const layer = document.createElement('div');
+  layer.style.cssText = 'position:fixed;inset:0;z-index:2147483647;cursor:crosshair;background:rgba(37,99,235,.08);';
+  const hint = document.createElement('div');
+  hint.textContent = 'Tıklanacak yere tıklayın (Esc: vazgeç)';
+  hint.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);padding:6px 12px;border-radius:6px;'
+    + 'background:#1e293b;color:#fff;font:13px/1.4 system-ui,sans-serif;pointer-events:none;';
+  layer.append(hint);
+  // Basma, bırakma ve tıklama sayfaya gitmez (katmanın hedefi katmandır; yukarı da kabarmaz).
+  const swallow = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'contextmenu']) layer.addEventListener(type, swallow);
+  layer.addEventListener('click', (event) => {
+    swallow(event);
+    finishPick({ x: event.clientX, y: event.clientY });
+  });
+  document.documentElement.append(layer);
+  return new Promise((resolve) => { pointPicker = { layer, resolve }; });
 }
+
+function finishPick(result) {
+  const picker = pointPicker;
+  pointPicker = null;
+  picker?.layer.remove();
+  picker?.resolve(result);
+}
+
+document.addEventListener('keydown', (event) => {
+  if (pointPicker && event.key === 'Escape') finishPick({ cancelled: true });
+}, true);
 
 // Adayın sayfada çerçevesi (el null: kaldır). Kaydırılmaz: ekranın dışındaysa çerçeve görünmez.
 // Çerçeve tıklamayı almaz; soru cevaplanınca kaldırılır (ekran görüntüsüne girmesin).
