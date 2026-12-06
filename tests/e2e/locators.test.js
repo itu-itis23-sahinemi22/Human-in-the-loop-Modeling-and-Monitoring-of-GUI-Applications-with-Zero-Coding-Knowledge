@@ -41,7 +41,7 @@ const brief = (action) => JSON.stringify({ locators: action?.locators, profile: 
 
 (async () => {
   const server = http.createServer((req, res) => {
-    res.setHeader('content-type', 'text/html');
+    res.setHeader('content-type', 'text/html; charset=utf-8'); // Türkçe etiketler ("Kullanıcı adı") doğru okunsun
     res.end(PAGE());
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
